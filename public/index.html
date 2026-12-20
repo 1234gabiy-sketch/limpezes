@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>LIMPEZES - FPS de Limpeza Pesada</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<!-- ======================= MENU PRINCIPAL ======================= -->
+<div id="screen-main" class="screen active">
+  <canvas id="bg-canvas"></canvas>
+  <div class="menu-overlay">
+    <div class="logo-wrap">
+      <h1 class="pixel-title">LIMPEZES</h1>
+      <div class="sparkles" id="sparkles"></div>
+    </div>
+    <div class="menu-buttons">
+      <button class="btn-pixel" id="btn-jogar">▶ JOGAR</button>
+      <button class="btn-pixel" id="btn-avatar">🧽 MUDAR AVATAR</button>
+      <button class="btn-pixel" id="btn-config">⚙ CONFIGURAÇÕES</button>
+    </div>
+    <p class="footer-tag">limpeza™ industrial desde sempre · v1.0</p>
+  </div>
+</div>
+
+<!-- ======================= SUBMENU JOGAR ======================= -->
+<div id="screen-play" class="screen">
+  <div class="panel">
+    <h2>JOGAR</h2>
+    <button class="btn-pixel" id="btn-solo">🤖 JOGAR SOLO (vs Bots)</button>
+    <button class="btn-pixel" id="btn-mp">🌐 JOGAR MULTIPLAYER</button>
+    <button class="btn-pixel btn-back" data-back="screen-main">◀ VOLTAR</button>
+  </div>
+</div>
+
+<div id="screen-mp" class="screen">
+  <div class="panel">
+    <h2>MULTIPLAYER</h2>
+    <button class="btn-pixel" id="btn-create-room">➕ CRIAR SALA</button>
+    <button class="btn-pixel" id="btn-find-room">🔍 PROCURAR SALA</button>
+    <div class="code-join-row">
+      <input id="input-room-code" class="pixel-input" maxlength="5" placeholder="CÓDIGO" />
+      <button class="btn-pixel" id="btn-join-code">ENTRAR</button>
+    </div>
+    <div id="mp-error" class="error-text"></div>
+    <button class="btn-pixel btn-back" data-back="screen-play">◀ VOLTAR</button>
+  </div>
+</div>
+
+<div id="screen-find" class="screen">
+  <div class="panel">
+    <h2>SALAS PÚBLICAS</h2>
+    <div id="room-list" class="room-list"></div>
+    <button class="btn-pixel" id="btn-refresh-rooms">🔄 ATUALIZAR</button>
+    <button class="btn-pixel btn-back" data-back="screen-mp">◀ VOLTAR</button>
+  </div>
+</div>
+
+<!-- ======================= AVATAR ======================= -->
+<div id="screen-avatar" class="screen">
+  <div class="panel panel-wide">
+    <h2>MUDAR AVATAR</h2>
+    <div class="avatar-editor">
+      <canvas id="avatar-canvas"></canvas>
+      <div class="avatar-controls">
+        <label>Cor do Fato</label>
+        <div id="color-swatches" class="swatch-row"></div>
+        <label>Roupa</label>
+        <div id="outfit-options" class="option-row"></div>
+        <label>Máscara / Chapéu</label>
+        <div id="hat-options" class="option-row"></div>
+        <label>Skin da Arma</label>
+        <div id="weaponskin-options" class="option-row"></div>
+        <label>Nome</label>
+        <input id="input-name" class="pixel-input" maxlength="16" placeholder="O teu nome" />
+      </div>
+    </div>
+    <button class="btn-pixel btn-back" data-back="screen-main">◀ GUARDAR E VOLTAR</button>
+  </div>
+</div>
+
+<!-- ======================= CONFIGURAÇÕES ======================= -->
+<div id="screen-config" class="screen">
+  <div class="panel">
+    <h2>CONFIGURAÇÕES</h2>
+    <label>Sensibilidade do Rato: <span id="val-sens">50</span></label>
+    <input type="range" id="cfg-sens" min="5" max="150" value="50" class="pixel-range" />
+    <label>Volume Geral: <span id="val-vol">70</span>%</label>
+    <input type="range" id="cfg-vol" min="0" max="100" value="70" class="pixel-range" />
+    <label>Campo de Visão (FOV): <span id="val-fov">75</span></label>
+    <input type="range" id="cfg-fov" min="60" max="110" value="75" class="pixel-range" />
+    <label>Qualidade Gráfica</label>
+    <div class="option-row" id="quality-options">
+      <button class="opt-btn" data-q="baixa">Baixa</button>
+      <button class="opt-btn" data-q="media">Média</button>
+      <button class="opt-btn" data-q="alta">Alta</button>
+    </div>
+    <button class="btn-pixel btn-back" data-back="screen-main">◀ GUARDAR E VOLTAR</button>
+  </div>
+</div>
+
+<!-- ======================= LOBBY ======================= -->
+<div id="screen-lobby" class="screen">
+  <div class="panel panel-wide">
+    <h2>LOBBY DE ESPERA</h2>
+    <div class="lobby-top">
+      <div class="room-code-box">
+        Código da Sala: <span id="lobby-code">-----</span>
+        <button id="btn-copy-code" class="mini-btn">📋 copiar</button>
+      </div>
+    </div>
+    <div id="lobby-players" class="lobby-players"></div>
+
+    <div id="voting-panel" class="voting-panel hidden">
+      <h3>VOTAÇÃO EM CURSO — <span id="vote-timer">30</span>s</h3>
+      <div class="vote-section">
+        <h4>Mapa</h4>
+        <div id="vote-maps" class="option-row"></div>
+      </div>
+      <div class="vote-section">
+        <h4>Modo de Jogo</h4>
+        <div id="vote-modes" class="option-row"></div>
+      </div>
+    </div>
+    <div id="lobby-waiting-msg" class="waiting-msg">À espera de mais jogadores para começar a votação (mínimo 2)...</div>
+
+    <button class="btn-pixel btn-back" id="btn-leave-lobby">◀ SAIR DA SALA</button>
+  </div>
+</div>
+
+<!-- ======================= JOGO (3D) ======================= -->
+<div id="screen-game" class="screen">
+  <canvas id="game-canvas"></canvas>
+
+  <div id="hud">
+    <div id="crosshair">+</div>
+
+    <div id="hud-bottom-left">
+      <div class="hud-bar-wrap">
+        <div class="hud-label">VIDA</div>
+        <div class="hud-bar"><div id="health-fill" class="hud-bar-fill health"></div></div>
+      </div>
+      <div id="weapon-info">
+        <span id="weapon-name">.38 Limpa-Vidros</span>
+        <span id="ammo-count">12/12</span>
+      </div>
+    </div>
+
+    <div id="minimap"><canvas id="minimap-canvas"></canvas></div>
+
+    <div id="kill-feed"></div>
+
+    <div id="boss-bar-wrap" class="hidden">
+      <div class="hud-label">CHEFE DA SUJIDADE</div>
+      <div class="hud-bar boss"><div id="boss-fill" class="hud-bar-fill boss"></div></div>
+    </div>
+
+    <div id="scoreboard" class="hidden"></div>
+
+    <div id="match-banner" class="hidden"></div>
+    <div id="whiteout" class="hidden"></div>
+  </div>
+</div>
+
+<div id="pause-overlay" class="screen">
+  <div class="panel">
+    <h2>PAUSA</h2>
+    <button class="btn-pixel" id="btn-resume">▶ CONTINUAR</button>
+    <button class="btn-pixel" id="btn-quit-match">🚪 SAIR DA PARTIDA</button>
+  </div>
+</div>
+
+<div id="click-to-play" class="screen hidden-flex">
+  <div class="panel"><h2>Clica para jogar</h2><p>(ativa o controlo do rato)</p></div>
+</div>
+
+<!-- Socket.io client servido pelo próprio servidor -->
+<script src="/socket.io/socket.io.js"></script>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
