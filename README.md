@@ -11,6 +11,7 @@ limpezes/
 └── public/
     ├── index.html          # todos os ecrãs (menu, avatar, config, lobby, HUD)
     ├── style.css            # estética pixel
+    ├── vendor/three/        # Three.js e PointerLockControls servidos localmente (sem depender de CDN externo)
     └── js/
         ├── main.js          # liga tudo (navegação, rede, estado)
         ├── engine.js         # motor 3D: câmara FPS, colisões, armas, granadas
@@ -21,6 +22,8 @@ limpezes/
         ├── ui.js             # DOM: menus, HUD, lobby, votação
         └── network.js        # wrapper do socket.io-client
 ```
+
+> **Nota:** o Three.js é servido a partir de `public/vendor/three/` (copiado do pacote npm `three`), em vez de um CDN externo como o unpkg. Isto evita falhas de carregamento em redes que bloqueiem CDNs e torna o deploy no Render mais previsível.
 
 ## Correr localmente
 

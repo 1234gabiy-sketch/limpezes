@@ -9,8 +9,6 @@ UI.initMenuBackground();
 
 let avatarState = UI.loadAvatar();
 let settingsState = UI.loadSettings();
-UI.initAvatarEditor(a => { avatarState = a; });
-UI.initSettingsScreen(s => { settingsState = s; if (game) game.applySettings(s); });
 
 const canvas = document.getElementById('game-canvas');
 let game = null;
@@ -52,6 +50,11 @@ function createGame() {
   game.applySettings(settingsState);
 }
 createGame();
+
+// Estes dois inicializam DOM que invoca o callback de imediato (estado inicial),
+// por isso só correm depois de `game` já ter sido criado acima.
+UI.initAvatarEditor(a => { avatarState = a; });
+UI.initSettingsScreen(s => { settingsState = s; if (game) game.applySettings(s); });
 
 window.addEventListener('keyup', e => {
   if (e.code === 'Tab') UI.showScoreboard(false);
