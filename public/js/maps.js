@@ -145,8 +145,11 @@ export function buildMap(scene, key) {
     for (let i = -1; i <= 1; i++) addProp(i * 10, 14, 2, 3, 2); // sanitas gigantes (caixas)
     addProp(-14, -14, 4, 2.6, 2, accentMat);
     addProp(14, -14, 4, 2.6, 2, accentMat);
+    // Nota: os pontos de spawn têm de ficar FORA das caixas de colisão acima
+    // (props e divisórias) — nunca em cima ou dentro delas, senão o jogador
+    // reaparece preso dentro de uma parede.
     spawnPoints.push(
-      new THREE.Vector3(-14, 1.6, -14), new THREE.Vector3(14, 1.6, -14),
+      new THREE.Vector3(-14, 1.6, -8), new THREE.Vector3(14, 1.6, -8),
       new THREE.Vector3(-14, 1.6, 14), new THREE.Vector3(14, 1.6, 14),
       new THREE.Vector3(0, 1.6, 0), new THREE.Vector3(0, 1.6, 16), new THREE.Vector3(0, 1.6, -16), new THREE.Vector3(16,1.6,0)
     );
@@ -157,11 +160,12 @@ export function buildMap(scene, key) {
     }
     addWall(0, 20, size - 4, 1, 4);
     addWall(0, -20, size - 4, 1, 4);
+    // Pontos de spawn afastados das paredes internas (z=±20) e das prateleiras.
     spawnPoints.push(
-      new THREE.Vector3(-20, 1.6, 20), new THREE.Vector3(20, 1.6, 20),
-      new THREE.Vector3(-20, 1.6, -20), new THREE.Vector3(20, 1.6, -20),
+      new THREE.Vector3(-20, 1.6, 16), new THREE.Vector3(20, 1.6, 16),
+      new THREE.Vector3(-20, 1.6, -16), new THREE.Vector3(20, 1.6, -16),
       new THREE.Vector3(-20, 1.6, 0), new THREE.Vector3(20, 1.6, 0),
-      new THREE.Vector3(0, 1.6, 20), new THREE.Vector3(0, 1.6, -20)
+      new THREE.Vector3(0, 1.6, 16), new THREE.Vector3(0, 1.6, -16)
     );
   } else {
     // Grelha de ilhas de cozinha industrial

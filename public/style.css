@@ -237,3 +237,82 @@ canvas { image-rendering: pixelated; display: block; }
   .panel-wide { min-width: 92vw; }
   .avatar-editor { flex-direction: column; }
 }
+
+/* ---------------- Mobile: ecrã forçado a horizontal ---------------- */
+/* O jogo em si já ocupa sempre o ecrã todo (canvas a 100%), por isso basta
+   impedir que se jogue em retrato: em vez de um truque de rotação por CSS
+   (que só fica direito se o telemóvel for mesmo rodado, e tem imensos casos
+   especiais em navegadores móveis), mostramos um aviso a pedir para rodar o
+   aparelho e só deixamos continuar quando o ecrã estiver mesmo em horizontal.
+   Tentamos primeiro bloquear a orientação por JS (screen.orientation.lock),
+   que em muitos Android/Chrome roda o ecrã sozinho sem o jogador ter de fazer
+   nada; este aviso é só a rede de segurança para quando isso não é possível
+   (por exemplo em iOS Safari). */
+#app-root { width: 100%; height: 100%; }
+
+#rotate-hint {
+  display: none;
+  position: fixed; inset: 0; z-index: 9999;
+  background: rgba(5, 15, 22, 0.96);
+  color: var(--bleach-white);
+  flex-direction: column; align-items: center; justify-content: center;
+  gap: 14px; text-align: center; padding: 20px;
+  font-size: 16px;
+}
+.rotate-hint-icon { font-size: 54px; animation: rotate-hint-spin 1.6s ease-in-out infinite; }
+@keyframes rotate-hint-spin {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(90deg); }
+}
+html.force-landscape #rotate-hint { display: flex; }
+
+/* ---------------- Controlos táteis (mobile) ---------------- */
+#touch-controls { position: absolute; inset: 0; pointer-events: none; }
+#touch-controls.hidden { display: none; }
+
+#touch-look-zone {
+  position: absolute; top: 0; right: 0; width: 60%; height: 100%;
+  pointer-events: auto;
+}
+
+#touch-joystick-zone {
+  position: absolute; left: 0; bottom: 0; width: 45%; height: 70%;
+  pointer-events: auto;
+}
+#touch-joystick-base {
+  position: absolute; width: 120px; height: 120px; border-radius: 50%;
+  background: rgba(79, 216, 232, 0.12); border: 3px solid rgba(79, 216, 232, 0.5);
+  left: 40px; bottom: 40px;
+}
+#touch-joystick-knob {
+  position: absolute; width: 54px; height: 54px; border-radius: 50%;
+  background: rgba(79, 216, 232, 0.55); border: 2px solid var(--cyan);
+  left: 33px; top: 33px;
+  transition: left 0.05s linear, top 0.05s linear;
+}
+
+#touch-buttons { position: absolute; inset: 0; pointer-events: none; }
+.touch-btn {
+  position: absolute; pointer-events: auto;
+  width: 64px; height: 64px; border-radius: 50%;
+  background: rgba(16, 31, 44, 0.75); border: 3px solid var(--cyan);
+  color: var(--bleach-white); font-family: 'Courier New', monospace;
+  font-size: 22px; font-weight: bold;
+  display: flex; align-items: center; justify-content: center;
+  user-select: none; -webkit-user-select: none; touch-action: none;
+}
+.touch-btn:active { background: rgba(79, 216, 232, 0.4); }
+.touch-btn.small { width: 44px; height: 44px; font-size: 20px; }
+.touch-btn.fire {
+  width: 90px; height: 90px; font-size: 15px; letter-spacing: 1px;
+  right: 28px; bottom: 100px; border-color: var(--danger); background: rgba(90, 10, 10, 0.55);
+}
+#touch-btn-jump { right: 140px; bottom: 40px; }
+#touch-btn-reload { right: 30px; bottom: 210px; }
+#touch-btn-grenade { right: 140px; bottom: 210px; }
+#touch-btn-weapon-prev { right: 210px; bottom: 60px; }
+#touch-btn-weapon-next { right: 210px; bottom: 130px; }
+
+/* Em ecrãs táteis, o rato não existe: o ecrã "clica para jogar" não faz sentido
+   e o jogo arranca assim que entra na partida. */
+body.is-touch #click-to-play { display: none !important; }

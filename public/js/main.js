@@ -7,6 +7,34 @@ import { getMapLabel } from './maps.js';
 Net.connect();
 UI.initMenuBackground();
 
+// ---------------------------------------------------------------------------
+// Suporte Mobile: deteta ecrã tátil, força o layout a horizontal (landscape)
+// e liga o joystick/botões virtuais. Em PC isto não aparece e não faz nada.
+// ---------------------------------------------------------------------------
+const isTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+if (isTouch) document.body.classList.add('is-touch');
+
+function updateForceLandscape() {
+  if (!isTouch) return;
+  const portrait = window.innerHeight > window.innerWidth;
+  document.documentElement.classList.toggle('force-landscape', portrait);
+}
+updateForceLandscape();
+window.addEventListener('resize', updateForceLandscape);
+window.addEventListener('orientationchange', updateForceLandscape);
+
+async function tryGoFullscreenLandscape() {
+  if (!isTouch) return;
+  try {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+    }
+    if (screen.orientation && screen.orientation.lock) {
+      await screen.orientation.lock('landscape').catch(() => {});
+    }
+  } catch (e) { /* best-effort: em muitos browsers mobile isto não é suportado fora de uma PWA */ }
+}
+
 let avatarState = UI.loadAvatar();
 let settingsState = UI.loadSettings();
 
@@ -48,6 +76,7 @@ function createGame() {
     }
   });
   game.applySettings(settingsState);
+  window.__game = game; // útil para depuração a partir da consola
 }
 createGame();
 
@@ -126,6 +155,16 @@ document.getElementById('vote-modes').addEventListener('click', e => {
 // ---------------------------------------------------------------------------
 // Solo
 // ---------------------------------------------------------------------------
+function enterMatchUI() {
+  if (isTouch) {
+    document.getElementById('touch-controls').classList.remove('hidden');
+    tryGoFullscreenLandscape();
+  }
+}
+function exitMatchUI() {
+  document.getElementById('touch-controls').classList.add('hidden');
+}
+
 function startSoloMatch() {
   isSoloMatch = true;
   matchStarted = true;
@@ -137,6 +176,7 @@ function startSoloMatch() {
   UI.showMatchBanner(`SOLO · ${getMapLabel(mapKey)} · Elimina os bots!`, 3000);
   document.getElementById('click-to-play').classList.remove('hidden-flex');
   document.getElementById('click-to-play').classList.add('active');
+  enterMatchUI();
 }
 
 function quitToMenu() {
@@ -147,6 +187,7 @@ function quitToMenu() {
   isSoloMatch = false;
   currentRoomCode = null;
   UI.showScreen('screen-main');
+  exitMatchUI();
   createGame();
 }
 
@@ -210,13 +251,14 @@ Net.on('match:start', data => {
 
   document.getElementById('click-to-play').classList.remove('hidden-flex');
   document.getElementById('click-to-play').classList.add('active');
+  enterMatchUI();
 });
 
 Net.on('player:left', data => { if (game) game.removeRemotePlayer(data.id); delete scoreboardState[data.id]; });
 
 Net.on('player:state', data => { if (game) game.updateRemoteState(data.id, data); });
 
-Net.on('shot:fired', () => { /* som/flash de terceiros poderia entrar aqui */ });
+Net.on('shot:fired', data => { if (game && data.id !== myId) game.remoteShotEffect(data.id, data.weapon); });
 
 Net.on('grenade:thrown', data => { if (game) game.spawnRemoteGrenade(data); });
 
@@ -258,9 +300,120 @@ Net.on('match:end', data => {
   game.unlockPointer();
   UI.showMatchBanner(data.reason, 0);
   UI.showScoreboard(true, data.scoreboard);
+  exitMatchUI();
   setTimeout(() => {
     UI.hideMatchBanner();
   }, 6000);
 });
 
 UI.showScreen('screen-main');
+
+// ---------------------------------------------------------------------------
+// Controlos táteis (mobile): joystick virtual, olhar por arrasto e botões.
+// Tudo fica escondido e sem listeners ativos em PC (isTouch===false).
+// ---------------------------------------------------------------------------
+if (isTouch) {
+  const joystickZone = document.getElementById('touch-joystick-zone');
+  const joystickBase = document.getElementById('touch-joystick-base');
+  const joystickKnob = document.getElementById('touch-joystick-knob');
+  const lookZone = document.getElementById('touch-look-zone');
+  const JOY_RADIUS = 46;
+
+  let joyTouchId = null;
+  let joyCenter = { x: 0, y: 0 };
+
+  joystickZone.addEventListener('touchstart', e => {
+    e.preventDefault();
+    const t = e.changedTouches[0];
+    joyTouchId = t.identifier;
+    const rect = joystickBase.getBoundingClientRect();
+    joyCenter = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    updateJoystick(t.clientX, t.clientY);
+  }, { passive: false });
+
+  joystickZone.addEventListener('touchmove', e => {
+    for (const t of e.changedTouches) {
+      if (t.identifier === joyTouchId) { e.preventDefault(); updateJoystick(t.clientX, t.clientY); }
+    }
+  }, { passive: false });
+
+  function endJoystick(e) {
+    for (const t of e.changedTouches) {
+      if (t.identifier === joyTouchId) {
+        joyTouchId = null;
+        joystickKnob.style.left = '33px';
+        joystickKnob.style.top = '33px';
+        if (game) game.setTouchMove(0, 0);
+      }
+    }
+  }
+  joystickZone.addEventListener('touchend', endJoystick);
+  joystickZone.addEventListener('touchcancel', endJoystick);
+
+  function updateJoystick(clientX, clientY) {
+    let dx = clientX - joyCenter.x;
+    let dy = clientY - joyCenter.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > JOY_RADIUS) { dx = (dx / dist) * JOY_RADIUS; dy = (dy / dist) * JOY_RADIUS; }
+    joystickKnob.style.left = (33 + dx) + 'px';
+    joystickKnob.style.top = (33 + dy) + 'px';
+    if (game) game.setTouchMove(dx / JOY_RADIUS, -dy / JOY_RADIUS);
+  }
+
+  // Zona de "olhar": arrastar o dedo roda a câmara (substitui o rato).
+  let lookTouchId = null;
+  let lastLook = { x: 0, y: 0 };
+
+  lookZone.addEventListener('touchstart', e => {
+    e.preventDefault();
+    const t = e.changedTouches[0];
+    lookTouchId = t.identifier;
+    lastLook = { x: t.clientX, y: t.clientY };
+  }, { passive: false });
+
+  lookZone.addEventListener('touchmove', e => {
+    for (const t of e.changedTouches) {
+      if (t.identifier === lookTouchId) {
+        e.preventDefault();
+        const dx = t.clientX - lastLook.x;
+        const dy = t.clientY - lastLook.y;
+        lastLook = { x: t.clientX, y: t.clientY };
+        if (game) game.addLookDelta(dx, dy);
+      }
+    }
+  }, { passive: false });
+
+  function endLook(e) {
+    for (const t of e.changedTouches) if (t.identifier === lookTouchId) lookTouchId = null;
+  }
+  lookZone.addEventListener('touchend', endLook);
+  lookZone.addEventListener('touchcancel', endLook);
+
+  // Botões de ação
+  function bindHoldButton(id, onDown, onUp) {
+    const el = document.getElementById(id);
+    el.addEventListener('touchstart', e => { e.preventDefault(); onDown(); }, { passive: false });
+    if (onUp) {
+      el.addEventListener('touchend', e => { e.preventDefault(); onUp(); }, { passive: false });
+      el.addEventListener('touchcancel', e => { e.preventDefault(); onUp(); }, { passive: false });
+    }
+  }
+
+  let fireInterval = null;
+  bindHoldButton('touch-btn-fire', () => {
+    if (!game) return;
+    game.fire();
+    clearInterval(fireInterval);
+    fireInterval = setInterval(() => game.fire(), 90);
+  }, () => clearInterval(fireInterval));
+
+  bindHoldButton('touch-btn-jump', () => { if (game) game.keys['Space'] = true; }, () => { if (game) game.keys['Space'] = false; });
+  bindHoldButton('touch-btn-reload', () => { if (game) game.reload(); });
+  bindHoldButton('touch-btn-grenade', () => {
+    if (!game) return;
+    game.setWeapon('granada_lixivia');
+    setTimeout(() => game.fire(), 30);
+  });
+  bindHoldButton('touch-btn-weapon-prev', () => { if (game) game.cycleWeapon(-1); });
+  bindHoldButton('touch-btn-weapon-next', () => { if (game) game.cycleWeapon(1); });
+}

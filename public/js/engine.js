@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { buildMap } from './maps.js';
-import { buildAvatar, colorIdToHex } from './avatar.js';
+import { buildAvatar, colorIdToHex, poseIdle, poseWalk, poseShoot, poseMelee, poseDeath } from './avatar.js';
 import { buildWeaponModel, getWeapon, WEAPON_ORDER } from './weapons.js';
 import { createBots } from './bots.js';
 import * as Net from './network.js';
@@ -13,6 +13,9 @@ const GRAVITY = 22;
 const JUMP_SPEED = 7.5;
 const WALK_SPEED = 5.2;
 const RUN_SPEED = 8.2;
+const SHOOT_ANIM_MS = 260;
+const MELEE_ANIM_MS = 420;
+const DEATH_ANIM_MS = 900;
 
 export class Game {
   constructor(canvas, hooks) {
@@ -38,6 +41,8 @@ export class Game {
     this.keys = {};
     this.velocity = new THREE.Vector3();
     this.onGround = true;
+    // Entrada tátil (mobile): joystick analógico (x=lateral, y=frente/trás, -1..1)
+    this.touchMove = { x: 0, y: 0 };
 
     this.walls = [];
     this.spawnPoints = [];
@@ -63,6 +68,15 @@ export class Game {
     this.viewmodelGroup = new THREE.Group();
     this.camera.add(this.viewmodelGroup);
     this.scene.add(this.camera);
+
+    // Estado de animação do viewmodel (arma em 1ª pessoa): balanço ao andar,
+    // recuo ao disparar, inclinação ao recarregar.
+    this.viewBobT = 0;
+    this.viewRecoilUntil = 0;
+    this.viewReloadUntil = 0;
+    this.viewReloadMs = 0;
+    this.wasOnGroundLastFrame = true;
+    this.landBobUntil = 0;
 
     this.grenades = [];
     this.running = false;
@@ -107,6 +121,20 @@ export class Game {
 
   lockPointer() { this.controls.lock(); }
   unlockPointer() { this.controls.unlock(); }
+
+  // --------- Entrada tátil (mobile): joystick e olhar por arrasto ---------
+  setTouchMove(x, y) {
+    this.touchMove.x = Math.max(-1, Math.min(1, x));
+    this.touchMove.y = Math.max(-1, Math.min(1, y));
+  }
+
+  addLookDelta(dx, dy) {
+    const sens = (this.settings.sens || 50) / 50;
+    this.camera.rotation.y -= dx * 0.0032 * sens;
+    this.camera.rotation.x -= dy * 0.0032 * sens;
+    const limit = Math.PI / 2 - 0.01;
+    this.camera.rotation.x = Math.max(-limit, Math.min(limit, this.camera.rotation.x));
+  }
 
   // ---------------------------------------------------------------------
   startMatch({ mapKey, mode, isSolo, myId, myAvatarOptions, roomPlayers, botCount }) {
@@ -167,6 +195,7 @@ export class Game {
     this.bots = [];
     this.grenades.forEach(g => this.scene.remove(g.mesh));
     this.grenades = [];
+    this.tracers = [];
   }
 
   // ---------------------------------------------------------------------
@@ -180,8 +209,9 @@ export class Game {
     if (p.isBoss) group.scale.set(1.8, 1.8, 1.8);
     this.scene.add(group);
     this.remotePlayers.set(p.id, {
-      group, name: p.name, team: p.team, health: p.health ?? 100, alive: p.alive !== false,
-      targetPos: group.position.clone(), targetRotY: 0, isBoss: !!p.isBoss, weapon: p.weapon
+      group, rig: group.userData.rig, name: p.name, team: p.team, health: p.health ?? 100, alive: p.alive !== false,
+      targetPos: group.position.clone(), targetRotY: 0, isBoss: !!p.isBoss, weapon: p.weapon,
+      walkT: Math.random() * 10, shootAnimUntil: 0, deathAnimStart: 0, lastPos: group.position.clone()
     });
   }
 
@@ -198,14 +228,45 @@ export class Game {
     rp.weapon = data.weapon;
   }
 
+  // Chamado quando chega um evento 'shot:fired' de outro jogador: dispara a
+  // animação de tiro no avatar dele e desenha um traço de bala visível.
+  remoteShotEffect(id, weaponKey) {
+    const rp = this.remotePlayers.get(id);
+    if (!rp || !rp.alive) return;
+    const def = getWeapon(weaponKey || rp.weapon);
+    if (def.type === 'melee') {
+      rp.shootAnimUntil = performance.now() + MELEE_ANIM_MS;
+      rp.shootAnimIsMelee = true;
+    } else {
+      rp.shootAnimUntil = performance.now() + SHOOT_ANIM_MS;
+      rp.shootAnimIsMelee = false;
+    }
+    if (def.type !== 'melee' && def.type !== 'grenade') {
+      const origin = rp.group.position.clone();
+      origin.y += 1.0;
+      const dir = new THREE.Vector3(Math.sin(rp.group.rotation.y), 0, Math.cos(rp.group.rotation.y));
+      this.spawnBulletTracer(origin, dir, def.range || 20);
+    }
+  }
+
   setRemoteDamaged(id, health) {
     const rp = this.remotePlayers.get(id);
-    if (rp) { rp.health = health; rp.alive = health > 0; if (!rp.alive) rp.group.visible = false; }
+    if (rp) {
+      rp.health = health;
+      const wasAlive = rp.alive;
+      rp.alive = health > 0;
+      if (wasAlive && !rp.alive) rp.deathAnimStart = performance.now();
+    }
   }
 
   respawnRemote(info) {
     const rp = this.remotePlayers.get(info.id);
-    if (rp) { rp.alive = true; rp.health = info.health; rp.group.visible = true; }
+    if (rp) {
+      rp.alive = true;
+      rp.health = info.health;
+      rp.group.visible = true;
+      if (rp.rig) poseIdle(rp.rig);
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -285,6 +346,10 @@ export class Game {
     this.hooks.onWeaponChange && this.hooks.onWeaponChange(this.weaponHudState());
     this.hooks.onMuzzleFlash && this.hooks.onMuzzleFlash();
 
+    // Animação do viewmodel: recuo (armas de fogo) ou investida (corpo-a-corpo).
+    this.viewRecoilIsMelee = def.type === 'melee';
+    this.viewRecoilUntil = performance.now() + (this.viewRecoilIsMelee ? MELEE_ANIM_MS : SHOOT_ANIM_MS);
+
     Net.send('shot:fired', { weapon: this.currentWeaponKey });
   }
 
@@ -294,6 +359,8 @@ export class Game {
     if (def.type === 'melee' || def.type === 'grenade') return;
     if (w.reloading || w.ammo >= def.ammo || w.reserve <= 0) return;
     w.reloading = true;
+    this.viewReloadMs = def.reloadMs;
+    this.viewReloadUntil = performance.now() + def.reloadMs;
     this.hooks.onWeaponChange && this.hooks.onWeaponChange(this.weaponHudState());
     setTimeout(() => {
       const need = def.ammo - w.ammo;
@@ -345,10 +412,14 @@ export class Game {
     }
 
     // bloqueio por paredes (impede tiro atravessar paredes até ao alvo)
+    const wallHitDist = this.raycastWalls(origin, dir, def.range);
     if (closest) {
-      const wallHitDist = this.raycastWalls(origin, dir, def.range);
       if (wallHitDist !== null && wallHitDist < closestDist - 0.3) closest = null;
     }
+
+    // Rasto de bala visível: até ao alvo atingido, até à parede, ou ao alcance máximo.
+    const tracerDist = closest ? closestDist : (wallHitDist !== null ? wallHitDist : def.range);
+    this.spawnBulletTracer(origin, dir, tracerDist);
 
     if (closest) {
       if (this.isSolo) {
@@ -361,6 +432,33 @@ export class Game {
         Net.send('player:hit', { targetId: closest.id, damage: def.damage, weapon: def.key });
       }
     }
+  }
+
+  // Cria um pequeno traço luminoso que percorre rapidamente a trajetória do tiro,
+  // puramente visual (o acerto já foi calculado por hitscan instantâneo).
+  spawnBulletTracer(origin, dir, dist) {
+    const len = Math.max(0.3, Math.min(dist, 60));
+    const geo = new THREE.CylinderGeometry(0.012, 0.012, len, 5);
+    geo.rotateX(Math.PI / 2);
+    geo.translate(0, 0, -len / 2);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xfff6c9, transparent: true, opacity: 0.9 });
+    const tracer = new THREE.Mesh(geo, mat);
+    tracer.position.copy(origin);
+    tracer.lookAt(origin.clone().add(dir));
+    this.scene.add(tracer);
+    if (!this.tracers) this.tracers = [];
+    this.tracers.push({ mesh: tracer, born: performance.now() });
+  }
+
+  updateTracers() {
+    if (!this.tracers || !this.tracers.length) return;
+    const now = performance.now();
+    this.tracers = this.tracers.filter(t => {
+      const age = now - t.born;
+      if (age > 90) { this.scene.remove(t.mesh); t.mesh.geometry.dispose(); t.mesh.material.dispose(); return false; }
+      t.mesh.material.opacity = 0.9 * (1 - age / 90);
+      return true;
+    });
   }
 
   raycastWalls(origin, dir, maxDist) {
@@ -489,7 +587,10 @@ export class Game {
     const dt = Math.min(0.05, this.clock.getDelta());
     if (!this.paused) {
       this.updateMovement(dt);
+      this.updateLocalDeathFall(dt);
+      this.updateViewmodel(dt);
       this.updateGrenades(dt);
+      this.updateTracers();
       this.updateRemoteInterpolation(dt);
       if (this.isSolo) this.updateBots(dt);
       this.updateMinimap();
@@ -501,8 +602,8 @@ export class Game {
   updateMovement(dt) {
     if (!this.alive) return;
     const speed = this.keys['ShiftLeft'] ? RUN_SPEED : WALK_SPEED;
-    const forward = (this.keys['KeyW'] ? 1 : 0) - (this.keys['KeyS'] ? 1 : 0);
-    const strafe = (this.keys['KeyD'] ? 1 : 0) - (this.keys['KeyA'] ? 1 : 0);
+    const forward = (this.keys['KeyW'] ? 1 : 0) - (this.keys['KeyS'] ? 1 : 0) + this.touchMove.y;
+    const strafe = (this.keys['KeyD'] ? 1 : 0) - (this.keys['KeyA'] ? 1 : 0) + this.touchMove.x;
 
     const dir = new THREE.Vector3();
     this.camera.getWorldDirection(dir);
@@ -512,9 +613,16 @@ export class Game {
     const move = new THREE.Vector3();
     move.addScaledVector(dir, forward);
     move.addScaledVector(right, strafe);
-    if (move.lengthSq() > 0) move.normalize().multiplyScalar(speed * dt);
+    // Limita a magnitude a 1 (em vez de normalizar sempre) para o joystick tátil
+    // dar velocidade proporcional; teclas digitais continuam a dar sempre 1.
+    if (move.length() > 1) move.normalize();
+    move.multiplyScalar(speed * dt);
 
     const pos = this.yawObject.position;
+    // Rede de segurança: se por alguma razão (spawn mal colocado, empurrão de granada, etc.)
+    // o jogador ficar fisicamente dentro de uma parede, empurra-o suavemente para fora
+    // em vez de o deixar bloqueado para sempre.
+    unstickFromWalls(pos, PLAYER_RADIUS, this.walls);
     const nextX = pos.x + move.x;
     const nextZ = pos.z + move.z;
     const resolved = resolveCollision(pos.x, pos.z, nextX, nextZ, PLAYER_RADIUS, this.walls);
@@ -535,6 +643,68 @@ export class Game {
       this.velocity.y = 0;
       this.onGround = true;
     }
+
+    if (!this.wasOnGroundLastFrame && this.onGround) {
+      this.landBobUntil = performance.now() + 150;
+    }
+    this.wasOnGroundLastFrame = this.onGround;
+  }
+
+  // Animação do viewmodel (arma em 1ª pessoa): balanço ao andar, mergulho ao
+  // saltar/aterrar, recuo ao disparar e inclinação ao recarregar. Tudo isto é
+  // puramente visual — a lógica de dano/alcance já foi resolvida noutro lado.
+  updateViewmodel(dt) {
+    const group = this.viewmodelGroup;
+    if (!this.alive) { group.visible = false; return; }
+    group.visible = true;
+    const now = performance.now();
+
+    const moving = this.onGround && (this.keys['KeyW'] || this.keys['KeyA'] || this.keys['KeyS'] || this.keys['KeyD']);
+    if (moving) this.viewBobT += dt * (this.keys['ShiftLeft'] ? 11 : 8);
+    const bobX = moving ? Math.sin(this.viewBobT) * 0.012 : 0;
+    const bobY = moving ? Math.abs(Math.sin(this.viewBobT)) * 0.016 : 0;
+
+    let jumpOffset = this.onGround ? 0 : -0.03;
+    if (now < this.landBobUntil) {
+      const p = 1 - (this.landBobUntil - now) / 150;
+      jumpOffset += Math.sin(Math.max(0, Math.min(1, p)) * Math.PI) * 0.05;
+    }
+
+    let reloadOffsetY = 0, reloadRotX = 0;
+    if (now < this.viewReloadUntil && this.viewReloadMs > 0) {
+      const p = 1 - (this.viewReloadUntil - now) / this.viewReloadMs;
+      const curve = Math.sin(Math.max(0, Math.min(1, p)) * Math.PI);
+      reloadOffsetY = -curve * 0.12;
+      reloadRotX = curve * 0.5;
+    }
+
+    let recoilOffsetZ = 0, recoilRotX = 0;
+    if (now < this.viewRecoilUntil) {
+      const ms = this.viewRecoilIsMelee ? MELEE_ANIM_MS : SHOOT_ANIM_MS;
+      const p = Math.max(0, Math.min(1, 1 - (this.viewRecoilUntil - now) / ms));
+      if (this.viewRecoilIsMelee) {
+        recoilOffsetZ = -Math.sin(p * Math.PI) * 0.18;
+      } else {
+        const kick = Math.sin(p * Math.PI) * (1 - p);
+        recoilOffsetZ = kick * 0.09;
+        recoilRotX = -kick * 0.14;
+      }
+    }
+
+    group.position.set(bobX, bobY + jumpOffset + reloadOffsetY, recoilOffsetZ);
+    group.rotation.set(reloadRotX + recoilRotX, 0, 0);
+  }
+
+  // Efeito de "queda" em 1ª pessoa ao morrer: baixa a câmara gradualmente,
+  // já que não há corpo visível em primeira pessoa para animar a cair.
+  updateLocalDeathFall(dt) {
+    if (this.alive) {
+      this._deathFallStart = 0;
+      return;
+    }
+    if (!this._deathFallStart) this._deathFallStart = performance.now();
+    const progress = Math.min(1, (performance.now() - this._deathFallStart) / DEATH_ANIM_MS);
+    this.yawObject.position.y = PLAYER_HEIGHT - (PLAYER_HEIGHT - 0.5) * Math.sin(progress * Math.PI * 0.5);
   }
 
   updateGrenades(dt) {
@@ -557,20 +727,68 @@ export class Game {
   }
 
   updateRemoteInterpolation(dt) {
+    const now = performance.now();
     this.remotePlayers.forEach(rp => {
+      if (!rp.alive) {
+        if (rp.rig) {
+          const progress = Math.min(1, (now - rp.deathAnimStart) / DEATH_ANIM_MS);
+          poseDeath(rp.rig, progress);
+          if (progress >= 1) rp.group.visible = false;
+        }
+        return;
+      }
+
       rp.group.position.lerp(new THREE.Vector3(rp.targetPos.x, 0, rp.targetPos.z), Math.min(1, dt * 10));
       let dy = rp.targetRotY - rp.group.rotation.y;
       dy = Math.atan2(Math.sin(dy), Math.cos(dy));
       rp.group.rotation.y += dy * Math.min(1, dt * 10);
+
+      if (!rp.rig) return;
+      const movedDist = rp.group.position.distanceTo(rp.lastPos);
+      rp.lastPos.copy(rp.group.position);
+      const isMoving = movedDist > 0.004;
+      rp.walkT += dt;
+
+      if (now < rp.shootAnimUntil) {
+        const ms = rp.shootAnimIsMelee ? MELEE_ANIM_MS : SHOOT_ANIM_MS;
+        const progress = 1 - (rp.shootAnimUntil - now) / ms;
+        if (rp.shootAnimIsMelee) poseMelee(rp.rig, progress);
+        else poseShoot(rp.rig, progress);
+      } else if (isMoving) {
+        poseWalk(rp.rig, rp.walkT, 1);
+      } else {
+        poseIdle(rp.rig);
+      }
     });
   }
 
   updateBots(dt) {
+    // Modo FFA real: a lista de alvos inclui o jogador local (se vivo) E todos
+    // os outros bots vivos, para que os bots também se combatam entre si em
+    // vez de perseguirem sempre só o jogador.
+    const targets = [];
+    if (this.alive) {
+      targets.push({ id: 'local', position: this.yawObject.position, alive: true, isPlayer: true });
+    }
     this.bots.forEach(b => {
-      b.update(dt, this.yawObject.position, (bot, hit, dmg) => {
-        if (hit && this.alive) {
-          const dist = bot.position.distanceTo(this.yawObject.position);
-          if (dist < bot.shootRange) this.takeDamage(dmg);
+      targets.push({ id: b.id, position: b.position, alive: b.alive, isPlayer: false, ref: b });
+    });
+
+    this.bots.forEach(b => {
+      b.update(dt, targets, (attacker, target, hit, dmg) => {
+        const origin = attacker.position.clone(); origin.y += 0.95;
+        const aim = new THREE.Vector3().subVectors(target.position, attacker.position);
+        const dist = aim.length();
+        aim.y = 0; aim.normalize();
+        this.spawnBulletTracer(origin, aim, dist);
+        if (!hit) return;
+        if (target.isPlayer) {
+          if (this.alive) this.takeDamage(dmg);
+        } else if (target.ref && target.ref.alive) {
+          target.ref.takeDamage(dmg, victim => {
+            attacker.kills++;
+            this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(`${attacker.name} desinfetou ${victim.name}`);
+          });
         }
       });
     });
@@ -647,12 +865,16 @@ export class Game {
 
 // --------------------------- Utilidades de colisão ---------------------------
 
+// Tenta o movimento completo; se colidir, tenta deslizar só em X ou só em Z
+// (para andar "colado" a uma parede em vez de travar de imediato).
 function resolveCollision(x0, z0, x1, z1, radius, walls) {
-  let x = x1, z = z0;
-  if (!collides(x, z, radius, walls)) { z = z1; if (collides(x, z, radius, walls)) z = z0; }
-  else x = x0;
   if (!collides(x1, z1, radius, walls)) return { x: x1, z: z1 };
-  return { x, z };
+  const canSlideX = !collides(x1, z0, radius, walls);
+  const canSlideZ = !collides(x0, z1, radius, walls);
+  if (canSlideX && !canSlideZ) return { x: x1, z: z0 };
+  if (canSlideZ && !canSlideX) return { x: x0, z: z1 };
+  if (canSlideX && canSlideZ) return { x: x1, z: z1 }; // nunca deveria acontecer, mas por segurança
+  return { x: x0, z: z0 };
 }
 
 function collides(x, z, radius, walls) {
@@ -663,6 +885,44 @@ function collides(x, z, radius, walls) {
     if (dx * dx + dz * dz < radius * radius) return true;
   }
   return false;
+}
+
+// Rede de segurança: se a posição atual já está sobreposta a uma parede
+// (spawn mal colocado, empurrão de granada, lag, etc.), empurra-a para fora
+// pelo vetor de menor penetração, em vez de deixar o jogador preso para sempre.
+function unstickFromWalls(pos, radius, walls) {
+  for (let pass = 0; pass < 3; pass++) {
+    let pushed = false;
+    for (const w of walls) {
+      const closestX = Math.max(w.min.x, Math.min(pos.x, w.max.x));
+      const closestZ = Math.max(w.min.z, Math.min(pos.z, w.max.z));
+      const dx = pos.x - closestX, dz = pos.z - closestZ;
+      const distSq = dx * dx + dz * dz;
+      if (distSq >= radius * radius) continue;
+
+      const dist = Math.sqrt(distSq);
+      if (dist > 1e-4) {
+        // Caso normal: o centro está fora da caixa, mas dentro do raio do jogador.
+        // Empurra-o ao longo da normal até à distância exata do raio.
+        const nx = dx / dist, nz = dz / dist;
+        const penetration = radius - dist;
+        pos.x += nx * penetration;
+        pos.z += nz * penetration;
+      } else {
+        // Caso extremo: o centro do jogador está mesmo dentro da caixa (closestX/Z == pos).
+        // Tem de percorrer a distância até à face mais próxima MAIS o raio, para sair por completo.
+        const toLeft = pos.x - w.min.x, toRight = w.max.x - pos.x;
+        const toBottom = pos.z - w.min.z, toTop = w.max.z - pos.z;
+        const minSide = Math.min(toLeft, toRight, toBottom, toTop);
+        if (minSide === toLeft) pos.x -= toLeft + radius;
+        else if (minSide === toRight) pos.x += toRight + radius;
+        else if (minSide === toBottom) pos.z -= toBottom + radius;
+        else pos.z += toTop + radius;
+      }
+      pushed = true;
+    }
+    if (!pushed) break;
+  }
 }
 
 function rayAABB(origin, dir, min, max) {

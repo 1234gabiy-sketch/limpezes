@@ -1,6 +1,9 @@
 // IA básica para o modo Solo: patrulha, persegue e dispara.
 import * as THREE from 'three';
-import { buildAvatar, SUIT_COLORS } from './avatar.js';
+import { buildAvatar, SUIT_COLORS, poseIdle, poseWalk, poseShoot, poseDeath } from './avatar.js';
+
+const SHOOT_ANIM_MS = 260;
+const DEATH_ANIM_MS = 900;
 
 const BOT_NAMES = ['Zé da Limpeza', 'Dona Fátima', 'Sr. Alfacinha', 'Mestre Lixívia', 'Vassoura Vingativa', 'Capitão Esfrega'];
 
@@ -22,10 +25,15 @@ export class Bot {
 
     const color = SUIT_COLORS[idx % SUIT_COLORS.length].hex;
     this.mesh = buildAvatar({ colorHex: color, outfit: 'colete', hat: 'nenhum' });
+    this.rig = this.mesh.userData.rig;
     const spawn = mapInfo.spawnPoints[idx % mapInfo.spawnPoints.length];
     this.mesh.position.set(spawn.x, 0, spawn.z);
     this.position = this.mesh.position;
     this.waypoint = this.pickWaypoint();
+    this.isMoving = false;
+    this.walkT = Math.random() * 10;
+    this.shootAnimUntil = 0;
+    this.deathAnimStart = 0;
     scene.add(this.mesh);
   }
 
@@ -40,7 +48,7 @@ export class Bot {
     if (this.health <= 0) {
       this.alive = false;
       this.deaths++;
-      this.mesh.visible = false;
+      this.deathAnimStart = performance.now();
       if (onDeath) onDeath(this);
       setTimeout(() => this.respawn(), 3000);
     }
@@ -52,19 +60,44 @@ export class Bot {
     this.health = 100;
     this.alive = true;
     this.mesh.visible = true;
+    poseIdle(this.rig);
   }
 
-  update(dt, localPlayerPos, onShoot) {
-    if (!this.alive) return;
-    const distToPlayer = this.position.distanceTo(localPlayerPos);
+  /**
+   * Modo FFA real: o bot persegue e dispara sobre o alvo vivo mais próximo
+   * de entre TODOS os combatentes (o jogador local e os outros bots), nunca
+   * só o jogador — por isso os bots também se devem matar uns aos outros.
+   *
+   * @param {number} dt
+   * @param {Array<{id:string, position:THREE.Vector3, alive:boolean, isPlayer:boolean, ref?:Bot}>} targets
+   * @param {(attacker:Bot, target:object, hit:boolean, dmg:number) => void} onShoot
+   */
+  update(dt, targets, onShoot) {
+    if (!this.alive) {
+      const elapsed = performance.now() - this.deathAnimStart;
+      const progress = Math.min(1, elapsed / DEATH_ANIM_MS);
+      poseDeath(this.rig, progress);
+      if (progress >= 1) this.mesh.visible = false; // só desaparece depois de cair
+      return;
+    }
 
-    if (distToPlayer < this.visionRange) {
+    let nearest = null;
+    let nearestDist = Infinity;
+    for (const t of targets) {
+      if (t.id === this.id || !t.alive) continue;
+      const d = this.position.distanceTo(t.position);
+      if (d < nearestDist) { nearest = t; nearestDist = d; }
+    }
+
+    if (nearest && nearestDist < this.visionRange) {
       this.state = 'chase';
-    } else if (distToPlayer > this.visionRange * 1.4) {
+    } else if (!nearest || nearestDist > this.visionRange * 1.4) {
       this.state = 'patrol';
     }
 
-    if (this.state === 'patrol') {
+    this.isMoving = false;
+
+    if (this.state === 'patrol' || !nearest) {
       const dir = new THREE.Vector3().subVectors(this.waypoint, this.position);
       dir.y = 0;
       if (dir.length() < 1) {
@@ -73,9 +106,10 @@ export class Bot {
         dir.normalize();
         this.position.addScaledVector(dir, this.speed * dt);
         this.mesh.rotation.y = Math.atan2(dir.x, dir.z);
+        this.isMoving = true;
       }
     } else if (this.state === 'chase') {
-      const dir = new THREE.Vector3().subVectors(localPlayerPos, this.position);
+      const dir = new THREE.Vector3().subVectors(nearest.position, this.position);
       dir.y = 0;
       const dist = dir.length();
       dir.normalize();
@@ -83,19 +117,32 @@ export class Bot {
 
       if (dist > this.shootRange * 0.7) {
         this.position.addScaledVector(dir, this.speed * dt);
+        this.isMoving = true;
       }
 
       this.shootCooldown -= dt;
       if (dist < this.shootRange && this.shootCooldown <= 0) {
         this.shootCooldown = 0.9 + Math.random() * 0.6;
         const hit = Math.random() < 0.55; // bots não são snipers perfeitos
-        if (onShoot) onShoot(this, hit, 8 + Math.random() * 10);
+        this.shootAnimUntil = performance.now() + SHOOT_ANIM_MS;
+        if (onShoot) onShoot(this, nearest, hit, 8 + Math.random() * 10);
       }
     }
 
     const b = this.mapInfo.bounds;
     this.position.x = Math.max(-b, Math.min(b, this.position.x));
     this.position.z = Math.max(-b, Math.min(b, this.position.z));
+
+    // Animação: a disparar tem prioridade visual, depois andar, depois parado.
+    this.walkT += dt;
+    const now = performance.now();
+    if (now < this.shootAnimUntil) {
+      poseShoot(this.rig, 1 - (this.shootAnimUntil - now) / SHOOT_ANIM_MS);
+    } else if (this.isMoving) {
+      poseWalk(this.rig, this.walkT, this.speed / 2.6);
+    } else {
+      poseIdle(this.rig);
+    }
   }
 
   destroy(scene) {

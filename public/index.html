@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+<div id="app-root">
 
 <!-- ======================= MENU PRINCIPAL ======================= -->
 <div id="screen-main" class="screen active">
@@ -162,6 +163,24 @@
 
     <div id="match-banner" class="hidden"></div>
     <div id="whiteout" class="hidden"></div>
+
+    <!-- Controlos táteis (mobile): só aparecem quando é detetado ecrã tátil -->
+    <div id="touch-controls" class="hidden">
+      <div id="touch-look-zone"></div>
+      <div id="touch-joystick-zone">
+        <div id="touch-joystick-base">
+          <div id="touch-joystick-knob"></div>
+        </div>
+      </div>
+      <div id="touch-buttons">
+        <button id="touch-btn-jump" class="touch-btn">⤒</button>
+        <button id="touch-btn-reload" class="touch-btn">R</button>
+        <button id="touch-btn-grenade" class="touch-btn">🧪</button>
+        <button id="touch-btn-weapon-prev" class="touch-btn small">‹</button>
+        <button id="touch-btn-weapon-next" class="touch-btn small">›</button>
+        <button id="touch-btn-fire" class="touch-btn fire">TIRO</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -175,6 +194,16 @@
 
 <div id="click-to-play" class="screen hidden-flex">
   <div class="panel"><h2>Clica para jogar</h2><p>(ativa o controlo do rato)</p></div>
+</div>
+
+</div> <!-- /#app-root -->
+
+<!-- Aviso para rodar o telemóvel: fica FORA de #app-root, por isso nunca
+     roda com o resto do ecrã — aparece quando o CSS força o layout a
+     horizontal mas o telemóvel continua fisicamente na vertical. -->
+<div id="rotate-hint">
+  <div class="rotate-hint-icon">⟳</div>
+  <div>Roda o telemóvel para jogar na horizontal</div>
 </div>
 
 <!-- Socket.io client servido pelo próprio servidor -->
