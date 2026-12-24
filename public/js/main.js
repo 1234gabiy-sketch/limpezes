@@ -70,10 +70,23 @@ function createGame() {
     onScoreboardToggle: () => { UI.showScoreboard(true, Object.values(scoreboardState)); },
     onPauseRequest: () => {
       if (!matchStarted) return;
+      if (shopOpen) { closeShop(); return; }
       document.getElementById('pause-overlay').classList.add('active');
       game.unlockPointer();
       game.paused = true;
-    }
+    },
+    onCashChange: cash => {
+      const el = document.getElementById('cash-counter');
+      if (el) { el.classList.remove('hidden'); document.getElementById('cash-amount').textContent = cash; }
+      const shopAmount = document.getElementById('shop-cash-amount');
+      if (shopAmount) shopAmount.textContent = cash;
+      if (shopOpen) renderShopItems();
+    },
+    onNearShopChange: isNear => {
+      document.getElementById('shop-prompt').classList.toggle('hidden', !isNear);
+      document.getElementById('touch-btn-interact').classList.toggle('hidden', !isNear);
+    },
+    onShopOpenRequest: () => openShop()
   });
   game.applySettings(settingsState);
   window.__game = game; // útil para depuração a partir da consola
@@ -163,7 +176,74 @@ function enterMatchUI() {
 }
 function exitMatchUI() {
   document.getElementById('touch-controls').classList.add('hidden');
+  document.getElementById('cash-counter').classList.add('hidden');
+  document.getElementById('shop-prompt').classList.add('hidden');
+  closeShop();
 }
+
+// ---------------------------------------------------------------------------
+// Loja (Solo): zona segura junto ao balcão onde se compram armas novas e
+// munição com o dinheiro ganho a matar bots.
+// ---------------------------------------------------------------------------
+let shopOpen = false;
+
+function renderShopItems() {
+  if (!game) return;
+  const container = document.getElementById('shop-items');
+  container.innerHTML = '';
+  game.getShopOfferings().forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'shop-item';
+    const info = document.createElement('div');
+    info.innerHTML = `<div class="shop-item-name">${item.name}</div><div class="shop-item-price">$${item.price}${item.owned ? ' · já tens' : ''}</div>`;
+    row.appendChild(info);
+    const btn = document.createElement('button');
+    if (item.owned) {
+      btn.textContent = 'EQUIPAR';
+      btn.classList.add('owned');
+      btn.onclick = () => game.setWeapon(item.key);
+    } else {
+      btn.textContent = 'COMPRAR';
+      btn.disabled = !item.canAfford;
+      btn.onclick = () => { game.buyWeapon(item.key); renderShopItems(); };
+    }
+    row.appendChild(btn);
+    container.appendChild(row);
+
+    // Recarga de munição (só para armas já compradas, com reserva finita).
+    if (item.owned) {
+      const ammoRow = document.createElement('div');
+      ammoRow.className = 'shop-item';
+      ammoRow.innerHTML = `<div class="shop-item-name">Munição extra</div><div class="shop-item-price">$${game.ammoRefillPrice}</div>`;
+      const ammoBtn = document.createElement('button');
+      ammoBtn.textContent = 'RECARREGAR';
+      ammoBtn.disabled = game.cash < game.ammoRefillPrice;
+      ammoBtn.onclick = () => { game.buyAmmo(item.key); renderShopItems(); };
+      ammoRow.appendChild(ammoBtn);
+      container.appendChild(ammoRow);
+    }
+  });
+}
+
+function openShop() {
+  if (!game || shopOpen) return;
+  shopOpen = true;
+  document.getElementById('shop-overlay').classList.add('active');
+  document.getElementById('shop-cash-amount').textContent = game.cash;
+  renderShopItems();
+  game.unlockPointer();
+  game.paused = true;
+}
+
+function closeShop() {
+  if (!shopOpen) { document.getElementById('shop-overlay').classList.remove('active'); return; }
+  shopOpen = false;
+  document.getElementById('shop-overlay').classList.remove('active');
+  if (game) { game.paused = false; if (matchStarted && game.alive) game.lockPointer(); }
+}
+
+document.getElementById('btn-shop-close').onclick = () => closeShop();
+document.getElementById('touch-btn-interact').onclick = () => { if (game) openShop(); };
 
 function startSoloMatch() {
   isSoloMatch = true;

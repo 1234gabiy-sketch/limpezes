@@ -148,7 +148,10 @@
         <span id="weapon-name">.38 Limpa-Vidros</span>
         <span id="ammo-count">12/12</span>
       </div>
+      <div id="cash-counter" class="hidden">💰 <span id="cash-amount">50</span></div>
     </div>
+
+    <div id="shop-prompt" class="hidden">Prime <b>E</b> para abrir a loja</div>
 
     <div id="minimap"><canvas id="minimap-canvas"></canvas></div>
 
@@ -180,6 +183,7 @@
         <button id="touch-btn-weapon-next" class="touch-btn small">›</button>
         <button id="touch-btn-fire" class="touch-btn fire">TIRO</button>
       </div>
+      <button id="touch-btn-interact" class="touch-btn hidden">LOJA</button>
     </div>
   </div>
 </div>
@@ -189,6 +193,15 @@
     <h2>PAUSA</h2>
     <button class="btn-pixel" id="btn-resume">▶ CONTINUAR</button>
     <button class="btn-pixel" id="btn-quit-match">🚪 SAIR DA PARTIDA</button>
+  </div>
+</div>
+
+<div id="shop-overlay" class="screen">
+  <div class="panel panel-shop">
+    <h2>🧴 LOJA DE LIMPEZA</h2>
+    <p class="shop-cash">💰 Tens <span id="shop-cash-amount">0</span></p>
+    <div id="shop-items"></div>
+    <button class="btn-pixel" id="btn-shop-close">✖ FECHAR (E)</button>
   </div>
 </div>
 

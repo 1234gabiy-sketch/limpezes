@@ -197,6 +197,38 @@ canvas { image-rendering: pixelated; display: block; }
 
 #weapon-info { display: flex; justify-content: space-between; font-size: 14px; background: rgba(0,0,0,0.4); padding: 4px 8px; }
 
+#cash-counter {
+  margin-top: 6px; font-size: 14px; font-weight: bold;
+  background: rgba(0,0,0,0.4); padding: 4px 8px; color: var(--accent);
+  border-left: 3px solid var(--accent);
+}
+
+#shop-prompt {
+  position: absolute; left: 50%; bottom: 120px; transform: translateX(-50%);
+  background: rgba(0,0,0,0.65); border: 2px solid var(--green);
+  padding: 8px 16px; font-size: 15px; letter-spacing: 1px;
+  animation: shop-prompt-pulse 1.2s ease-in-out infinite;
+}
+#shop-prompt b { color: var(--green); }
+@keyframes shop-prompt-pulse { 0%, 100% { opacity: 0.75; } 50% { opacity: 1; } }
+
+.panel-shop { min-width: 420px; }
+.shop-cash { font-size: 16px; color: var(--accent); margin: 0 0 6px 0; }
+#shop-items { display: flex; flex-direction: column; gap: 10px; max-height: 50vh; overflow-y: auto; }
+.shop-item {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  background: rgba(0,0,0,0.3); border: 2px solid var(--cyan); padding: 8px 12px;
+}
+.shop-item .shop-item-name { font-size: 14px; }
+.shop-item .shop-item-price { font-size: 12px; opacity: 0.8; margin-top: 2px; }
+.shop-item button {
+  font-family: 'Courier New', monospace; font-size: 13px; font-weight: bold;
+  padding: 6px 10px; background: var(--green); color: #06220f; border: 2px solid #000;
+  cursor: pointer; white-space: nowrap;
+}
+.shop-item button:disabled { background: #555; color: #999; cursor: not-allowed; }
+.shop-item button.owned { background: #3a3a3a; color: #bbb; }
+
 #minimap { position: absolute; top: 18px; right: 18px; width: 140px; height: 140px; background: rgba(0,0,0,0.5); border: 2px solid var(--cyan); }
 #minimap-canvas { width: 100%; height: 100%; }
 
@@ -312,6 +344,11 @@ html.force-landscape #rotate-hint { display: flex; }
 #touch-btn-grenade { right: 140px; bottom: 210px; }
 #touch-btn-weapon-prev { right: 210px; bottom: 60px; }
 #touch-btn-weapon-next { right: 210px; bottom: 130px; }
+#touch-btn-interact {
+  left: 50%; bottom: 40px; transform: translateX(-50%);
+  width: 86px; height: 58px; border-radius: 10px; font-size: 14px;
+  border-color: var(--green); background: rgba(10, 60, 30, 0.6);
+}
 
 /* Em ecrãs táteis, o rato não existe: o ecrã "clica para jogar" não faz sentido
    e o jogo arranca assim que entra na partida. */

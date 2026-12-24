@@ -7,6 +7,45 @@ const DEATH_ANIM_MS = 900;
 
 const BOT_NAMES = ['Zé da Limpeza', 'Dona Fátima', 'Sr. Alfacinha', 'Mestre Lixívia', 'Vassoura Vingativa', 'Capitão Esfrega'];
 
+// Interseção raio/caixa (AABB) pelo método das "fatias" - igual ao usado no
+// motor principal (engine.js), copiado aqui para os bots poderem verificar
+// se têm linha de vista livre antes de disparar (para não atirarem através
+// de paredes).
+function rayAABB(origin, dir, min, max) {
+  let tmin = 0, tmax = Infinity;
+  const o = [origin.x, origin.y, origin.z];
+  const d = [dir.x, dir.y, dir.z];
+  const mn = [min.x, min.y, min.z];
+  const mx = [max.x, max.y, max.z];
+  for (let i = 0; i < 3; i++) {
+    if (Math.abs(d[i]) < 1e-8) {
+      if (o[i] < mn[i] || o[i] > mx[i]) return null;
+    } else {
+      let t1 = (mn[i] - o[i]) / d[i];
+      let t2 = (mx[i] - o[i]) / d[i];
+      if (t1 > t2) [t1, t2] = [t2, t1];
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) return null;
+    }
+  }
+  return tmin;
+}
+
+// Verifica se não há nenhuma parede entre dois pontos (linha de vista livre).
+function hasLineOfSight(from, to, walls) {
+  if (!walls || !walls.length) return true;
+  const dir = new THREE.Vector3().subVectors(to, from);
+  const dist = dir.length();
+  if (dist < 1e-6) return true;
+  dir.normalize();
+  for (const wall of walls) {
+    const t = rayAABB(from, dir, wall.min, wall.max);
+    if (t !== null && t < dist - 0.1) return false;
+  }
+  return true;
+}
+
 export class Bot {
   constructor(scene, mapInfo, idx) {
     this.id = 'bot_' + idx;
@@ -39,6 +78,13 @@ export class Bot {
 
   pickWaypoint() {
     const b = this.mapInfo.bounds;
+    const zone = this.mapInfo.shopZone;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const p = new THREE.Vector3((Math.random() * 2 - 1) * b, 0, (Math.random() * 2 - 1) * b);
+      // Evita escolher um ponto de patrulha dentro da zona segura da loja -
+      // os bots não devem rondar lá dentro (é um refúgio para o jogador).
+      if (!zone || Math.hypot(p.x - zone.x, p.z - zone.z) > zone.radius + 1.5) return p;
+    }
     return new THREE.Vector3((Math.random() * 2 - 1) * b, 0, (Math.random() * 2 - 1) * b);
   }
 
@@ -70,9 +116,10 @@ export class Bot {
    *
    * @param {number} dt
    * @param {Array<{id:string, position:THREE.Vector3, alive:boolean, isPlayer:boolean, ref?:Bot}>} targets
+   * @param {Array<{min:THREE.Vector3, max:THREE.Vector3}>} walls paredes/props do mapa, para verificar linha de vista
    * @param {(attacker:Bot, target:object, hit:boolean, dmg:number) => void} onShoot
    */
-  update(dt, targets, onShoot) {
+  update(dt, targets, walls, onShoot) {
     if (!this.alive) {
       const elapsed = performance.now() - this.deathAnimStart;
       const progress = Math.min(1, elapsed / DEATH_ANIM_MS);
@@ -122,10 +169,16 @@ export class Bot {
 
       this.shootCooldown -= dt;
       if (dist < this.shootRange && this.shootCooldown <= 0) {
-        this.shootCooldown = 0.9 + Math.random() * 0.6;
-        const hit = Math.random() < 0.55; // bots não são snipers perfeitos
-        this.shootAnimUntil = performance.now() + SHOOT_ANIM_MS;
-        if (onShoot) onShoot(this, nearest, hit, 8 + Math.random() * 10);
+        // Só dispara se tiver mesmo linha de vista livre - sem isto os bots
+        // acertavam (ou pareciam acertar) em alvos do outro lado de paredes.
+        const eyeFrom = this.position.clone(); eyeFrom.y += 0.95;
+        const eyeTo = nearest.position.clone(); eyeTo.y += 0.95;
+        if (hasLineOfSight(eyeFrom, eyeTo, walls)) {
+          this.shootCooldown = 0.9 + Math.random() * 0.6;
+          const hit = Math.random() < 0.55; // bots não são snipers perfeitos
+          this.shootAnimUntil = performance.now() + SHOOT_ANIM_MS;
+          if (onShoot) onShoot(this, nearest, hit, 8 + Math.random() * 10);
+        }
       }
     }
 

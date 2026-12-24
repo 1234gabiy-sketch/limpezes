@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { buildMap } from './maps.js';
 import { buildAvatar, colorIdToHex, poseIdle, poseWalk, poseShoot, poseMelee, poseDeath } from './avatar.js';
-import { buildWeaponModel, getWeapon, WEAPON_ORDER } from './weapons.js';
+import { buildWeaponModel, getWeapon, WEAPON_ORDER, STARTER_WEAPONS, WEAPON_PRICES, AMMO_REFILL_PRICE } from './weapons.js';
 import { createBots } from './bots.js';
 import * as Net from './network.js';
 
@@ -58,12 +58,21 @@ export class Game {
     this.health = 100;
     this.isBoss = false;
 
+    // ---- Economia / loja (só ativa no modo Solo) ----
+    this.shopZone = null;         // { x, z, radius } - zona segura + área da loja
+    this.cash = 50;                // dinheiro inicial, ganho ao matar
+    this.unlockedWeapons = new Set(WEAPON_ORDER); // em MP todas já estão "desbloqueadas"
+    this.inSafeZone = false;       // dentro da zona segura (imune a dano, bots ignoram-te)
+    this.nearShopCounter = false;  // perto o suficiente do balcão para abrir a loja
+    this.ammoRefillPrice = AMMO_REFILL_PRICE;
+
     this.weapons = {};
     WEAPON_ORDER.forEach(key => {
       const def = getWeapon(key);
       this.weapons[key] = { ammo: def.ammo === Infinity ? Infinity : def.ammo, reserve: def.reserve === Infinity ? Infinity : def.reserve, reloading: false };
     });
     this.currentWeaponKey = 'spray_limpa_vidros';
+    this.currentWeaponModel = null;
     this.lastShotAt = 0;
     this.viewmodelGroup = new THREE.Group();
     this.camera.add(this.viewmodelGroup);
@@ -143,10 +152,20 @@ export class Game {
     this.isSolo = isSolo;
     this.myId = myId;
     this.myAvatarOptions = myAvatarOptions;
-    const mapInfo = buildMap(this.scene, mapKey);
+    const mapInfo = buildMap(this.scene, mapKey, { includeShop: isSolo });
     this.walls = mapInfo.walls;
     this.spawnPoints = mapInfo.spawnPoints;
     this.bounds = mapInfo.bounds;
+    this.shopZone = mapInfo.shopZone || null;
+    this.inSafeZone = false;
+    this.nearShopCounter = false;
+
+    // No Solo só começas com o básico (spray + martelo); o resto compra-se na
+    // loja com o dinheiro ganho a matar. No multijogador não há loja, por
+    // isso continuam todas desbloqueadas como sempre (sem mudar o MP).
+    this.cash = 50;
+    this.unlockedWeapons = isSolo ? new Set(STARTER_WEAPONS) : new Set(WEAPON_ORDER);
+    this.hooks.onCashChange && this.hooks.onCashChange(this.cash);
 
     const spawn = this.spawnPoints[Math.floor(Math.random() * this.spawnPoints.length)] || new THREE.Vector3(0, 0, 0);
     this.yawObject.position.set(spawn.x, PLAYER_HEIGHT, spawn.z);
@@ -245,7 +264,10 @@ export class Game {
       const origin = rp.group.position.clone();
       origin.y += 1.0;
       const dir = new THREE.Vector3(Math.sin(rp.group.rotation.y), 0, Math.cos(rp.group.rotation.y));
-      this.spawnBulletTracer(origin, dir, def.range || 20);
+      const maxDist = def.range || 20;
+      const wallDist = this.raycastWalls(origin, dir, maxDist);
+      const dist = (wallDist !== null && wallDist < maxDist) ? wallDist : maxDist;
+      this.spawnBulletTracer(origin, dir, dist);
     }
   }
 
@@ -271,6 +293,11 @@ export class Game {
 
   // ---------------------------------------------------------------------
   setWeapon(key) {
+    if (this.isSolo && !this.unlockedWeapons.has(key)) {
+      const def = getWeapon(key);
+      this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(`🔒 Precisas de comprar "${def.name}" na loja!`);
+      return;
+    }
     this.currentWeaponKey = key;
     this.viewmodelGroup.clear();
     const skin = (this.myAvatarOptions && this.myAvatarOptions.weaponSkin) || 'padrao';
@@ -278,7 +305,28 @@ export class Game {
     model.position.set(0.28, -0.26, -0.55);
     model.rotation.y = Math.PI;
     this.viewmodelGroup.add(model);
+    this.currentWeaponModel = model;
     this.hooks.onWeaponChange && this.hooks.onWeaponChange(this.weaponHudState());
+  }
+
+  // Posição no mundo do bocal/cano da arma atual (onde a bala deve nascer
+  // visualmente), calculada a partir do marcador "muzzle" dentro do modelo
+  // 3D da arma. Cai de volta para a frente da câmara se não encontrar nada.
+  getMuzzleWorldPosition() {
+    const out = new THREE.Vector3();
+    if (this.currentWeaponModel) {
+      const muzzle = this.currentWeaponModel.getObjectByName('muzzle');
+      if (muzzle) {
+        muzzle.getWorldPosition(out);
+        return out;
+      }
+    }
+    this.camera.getWorldPosition(out);
+    const dir = new THREE.Vector3();
+    this.camera.getWorldDirection(dir);
+    out.addScaledVector(dir, 0.4);
+    out.y -= 0.15;
+    return out;
   }
 
   weaponHudState() {
@@ -299,9 +347,90 @@ export class Game {
   }
 
   // ---------------------------------------------------------------------
+  // Economia / loja (Solo): dinheiro ganho por kill, compra de armas novas e
+  // de munição, e a zona segura à volta do balcão.
+  addCash(amount) {
+    this.cash = (this.cash || 0) + amount;
+    this.hooks.onCashChange && this.hooks.onCashChange(this.cash);
+  }
+
+  registerLocalKill(reward = 25) {
+    this.hooks.onLocalKill && this.hooks.onLocalKill();
+    this.addCash(reward);
+  }
+
+  // Devolve a lista de armas à venda com preço, se já está comprada, e se dá
+  // para comprar agora (dinheiro suficiente) - usado para desenhar a loja.
+  getShopOfferings() {
+    return WEAPON_ORDER.filter(key => WEAPON_PRICES[key] != null).map(key => {
+      const def = getWeapon(key);
+      const owned = this.unlockedWeapons.has(key);
+      const price = WEAPON_PRICES[key];
+      return { key, name: def.name, price, owned, canAfford: this.cash >= price };
+    });
+  }
+
+  buyWeapon(key) {
+    if (!this.isSolo) return { ok: false, reason: 'Só dá para comprar no modo Solo.' };
+    const price = WEAPON_PRICES[key];
+    if (price == null) return { ok: false, reason: 'Essa arma não está à venda.' };
+    if (this.unlockedWeapons.has(key)) return { ok: false, reason: 'Já tens essa arma.' };
+    if (this.cash < price) return { ok: false, reason: 'Dinheiro insuficiente.' };
+    this.cash -= price;
+    this.unlockedWeapons.add(key);
+    const def = getWeapon(key);
+    this.weapons[key] = { ammo: def.ammo === Infinity ? Infinity : def.ammo, reserve: def.reserve === Infinity ? Infinity : def.reserve, reloading: false };
+    this.hooks.onCashChange && this.hooks.onCashChange(this.cash);
+    this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(`🛒 Compraste "${def.name}"!`);
+    this.setWeapon(key);
+    return { ok: true };
+  }
+
+  buyAmmo(key) {
+    if (!this.isSolo) return { ok: false, reason: 'Só dá para comprar no modo Solo.' };
+    if (!this.unlockedWeapons.has(key)) return { ok: false, reason: 'Ainda não tens essa arma.' };
+    const def = getWeapon(key);
+    if (def.reserve === Infinity) return { ok: false, reason: 'Essa arma já tem munição infinita.' };
+    if (this.cash < AMMO_REFILL_PRICE) return { ok: false, reason: 'Dinheiro insuficiente.' };
+    const w = this.weapons[key];
+    if (w.ammo >= def.ammo && w.reserve >= def.reserve) return { ok: false, reason: 'Já está cheia.' };
+    this.cash -= AMMO_REFILL_PRICE;
+    w.ammo = def.ammo;
+    w.reserve = def.reserve;
+    this.hooks.onCashChange && this.hooks.onCashChange(this.cash);
+    if (key === this.currentWeaponKey) this.hooks.onWeaponChange && this.hooks.onWeaponChange(this.weaponHudState());
+    this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(`🛒 Recarregaste a munição de "${def.name}"!`);
+    return { ok: true };
+  }
+
+  // Chamado todos os frames: atualiza se estás dentro da zona segura (imune a
+  // dano, bots ignoram-te) e se estás perto o suficiente do balcão para abrir
+  // a loja (mostra a dica "prime E").
+  updateShopProximity() {
+    if (!this.shopZone) { this.inSafeZone = false; this.nearShopCounter = false; return; }
+    const dx = this.yawObject.position.x - this.shopZone.x;
+    const dz = this.yawObject.position.z - this.shopZone.z;
+    const dist = Math.sqrt(dx * dx + dz * dz);
+    const wasNear = this.nearShopCounter;
+    this.inSafeZone = this.alive && dist <= this.shopZone.radius;
+    this.nearShopCounter = this.alive && dist <= Math.min(2.2, this.shopZone.radius);
+    if (this.nearShopCounter !== wasNear) {
+      this.hooks.onNearShopChange && this.hooks.onNearShopChange(this.nearShopCounter);
+    }
+  }
+
+  // ---------------------------------------------------------------------
   onKey(e, isDown) {
     this.keys[e.code] = isDown;
     if (!isDown) return;
+    if (e.code === 'Escape') { this.hooks.onPauseRequest && this.hooks.onPauseRequest(); return; }
+    if (e.code === 'KeyE' && this.nearShopCounter && !this.paused) {
+      this.hooks.onShopOpenRequest && this.hooks.onShopOpenRequest();
+      return;
+    }
+    // Com um menu aberto (pausa ou loja) os atalhos de jogo ficam desligados,
+    // para não trocar de arma ou recarregar "por baixo" do ecrã de loja.
+    if (this.paused) return;
     if (e.code >= 'Digit1' && e.code <= 'Digit5') {
       const i = parseInt(e.code.replace('Digit', ''), 10) - 1;
       if (WEAPON_ORDER[i]) this.setWeapon(WEAPON_ORDER[i]);
@@ -309,7 +438,6 @@ export class Game {
     if (e.code === 'KeyR') this.reload();
     if (e.code === 'KeyG') this.setWeapon('granada_lixivia');
     if (e.code === 'Tab') { e.preventDefault(); this.hooks.onScoreboardToggle && this.hooks.onScoreboardToggle(true); }
-    if (e.code === 'Escape') this.hooks.onPauseRequest && this.hooks.onPauseRequest();
   }
 
   onWheel(e) { this.cycleWeapon(e.deltaY > 0 ? 1 : -1); }
@@ -418,14 +546,22 @@ export class Game {
     }
 
     // Rasto de bala visível: até ao alvo atingido, até à parede, ou ao alcance máximo.
+    // A deteção de acerto usa sempre o raio a partir da câmara (mira precisa
+    // e centrada), mas o traço desenhado nasce no cano da arma (muzzle) e
+    // converge para o mesmo ponto de impacto - assim a bala parece sair da
+    // arma e não "de cima" (da cabeça/câmara).
     const tracerDist = closest ? closestDist : (wallHitDist !== null ? wallHitDist : def.range);
-    this.spawnBulletTracer(origin, dir, tracerDist);
+    const aimEnd = origin.clone().addScaledVector(dir, tracerDist);
+    const muzzlePos = this.getMuzzleWorldPosition();
+    const toEnd = aimEnd.clone().sub(muzzlePos);
+    const tracerLen = Math.max(0.05, toEnd.length());
+    this.spawnBulletTracer(muzzlePos, toEnd.normalize(), tracerLen);
 
     if (closest) {
       if (this.isSolo) {
         closest.takeDamage(def.damage, (bot) => {
           this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(`Tu desinfetaste ${bot.name}`);
-          this.hooks.onLocalKill && this.hooks.onLocalKill();
+          this.registerLocalKill();
         });
       } else {
         if (this.myTeam !== 'ffa' && this.myTeam === closest.team) return; // sem fogo amigo
@@ -487,7 +623,7 @@ export class Game {
         if (b.alive && check(b.position)) {
           b.takeDamage(def.damage, (bot) => {
             this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(`Tu esfregaste ${bot.name} até ao osso`);
-            this.hooks.onLocalKill && this.hooks.onLocalKill();
+            this.registerLocalKill();
           });
         }
       });
@@ -546,7 +682,7 @@ export class Game {
             const dmg = g.def.damage * (1 - d / g.def.radius);
             b.takeDamage(dmg, (bot) => {
               this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(`Nuvem tóxica eliminou ${bot.name}`);
-              this.hooks.onLocalKill && this.hooks.onLocalKill();
+              this.registerLocalKill();
             });
           }
         });
@@ -565,6 +701,7 @@ export class Game {
 
   // ---------------------------------------------------------------------
   takeDamage(amount) {
+    if (this.isSolo && this.inSafeZone) return; // imune dentro da zona segura da loja
     this.health = Math.max(0, this.health - amount);
     this.hooks.onHealthChange && this.hooks.onHealthChange(this.health, this.isBoss);
     if (this.health <= 0 && this.alive) {
@@ -592,6 +729,7 @@ export class Game {
       this.updateGrenades(dt);
       this.updateTracers();
       this.updateRemoteInterpolation(dt);
+      this.updateShopProximity();
       if (this.isSolo) this.updateBots(dt);
       this.updateMinimap();
       this.broadcastState();
@@ -767,7 +905,9 @@ export class Game {
     // os outros bots vivos, para que os bots também se combatam entre si em
     // vez de perseguirem sempre só o jogador.
     const targets = [];
-    if (this.alive) {
+    // Dentro da zona segura da loja o jogador fica "invisível" para os bots -
+    // não entra na lista de alvos, por isso não é perseguido nem alvejado lá.
+    if (this.alive && !this.inSafeZone) {
       targets.push({ id: 'local', position: this.yawObject.position, alive: true, isPlayer: true });
     }
     this.bots.forEach(b => {
@@ -775,11 +915,15 @@ export class Game {
     });
 
     this.bots.forEach(b => {
-      b.update(dt, targets, (attacker, target, hit, dmg) => {
+      b.update(dt, targets, this.walls, (attacker, target, hit, dmg) => {
         const origin = attacker.position.clone(); origin.y += 0.95;
         const aim = new THREE.Vector3().subVectors(target.position, attacker.position);
-        const dist = aim.length();
+        const fullDist = aim.length();
         aim.y = 0; aim.normalize();
+        // Corta o traço de bala na primeira parede no caminho, para nunca se
+        // ver uma bala a atravessar visualmente uma parede ou prop.
+        const wallDist = this.raycastWalls(origin, aim, fullDist);
+        const dist = (wallDist !== null && wallDist < fullDist) ? wallDist : fullDist;
         this.spawnBulletTracer(origin, aim, dist);
         if (!hit) return;
         if (target.isPlayer) {

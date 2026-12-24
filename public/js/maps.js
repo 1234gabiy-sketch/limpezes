@@ -43,7 +43,8 @@ const MAP_DEFS = {
     fog: 0xcdeef0,
     accent: 0x2e86de,
     size: 42,
-    layout: 'rooms'
+    layout: 'rooms',
+    shopZone: { x: 17, z: -17, radius: 3 }
   },
   supermercado: {
     label: 'Supermercado Escorregadio',
@@ -53,7 +54,8 @@ const MAP_DEFS = {
     fog: 0xe4e0c8,
     accent: 0xff8f1f,
     size: 48,
-    layout: 'aisles'
+    layout: 'aisles',
+    shopZone: { x: 20, z: 8, radius: 2.2 }
   },
   cozinha: {
     label: 'Cozinha Industrial',
@@ -63,7 +65,8 @@ const MAP_DEFS = {
     fog: 0xb9c6c6,
     accent: 0xd7263d,
     size: 44,
-    layout: 'grid'
+    layout: 'grid',
+    shopZone: { x: 0, z: 0, radius: 3.5 }
   }
 };
 
@@ -75,10 +78,61 @@ export function listMaps() {
   return Object.entries(MAP_DEFS).map(([key, v]) => ({ key, label: v.label }));
 }
 
+// Constrói o balcão/vendedor e o anel no chão que marca a zona segura da loja
+// (só usado no modo Solo). É tudo em cubos, para combinar com o resto do jogo.
+function buildShopStall(scene, zone) {
+  const group = new THREE.Group();
+  group.position.set(zone.x, 0, zone.z);
+
+  const counter = new THREE.Mesh(
+    new THREE.BoxGeometry(2.2, 1.1, 0.9),
+    new THREE.MeshLambertMaterial({ color: 0x3a6b4f })
+  );
+  counter.position.set(0, 0.55, 0);
+  group.add(counter);
+
+  const sign = new THREE.Mesh(
+    new THREE.BoxGeometry(1.6, 0.5, 0.1),
+    new THREE.MeshLambertMaterial({ color: 0xf4c430, emissive: 0x332200 })
+  );
+  sign.position.set(0, 2.1, 0);
+  group.add(sign);
+
+  const post = new THREE.Mesh(
+    new THREE.BoxGeometry(0.12, 1.1, 0.12),
+    new THREE.MeshLambertMaterial({ color: 0x5a4632 })
+  );
+  post.position.set(0, 1.5, 0);
+  group.add(post);
+
+  // Anel luminoso no chão a marcar os limites da zona segura.
+  const ringGeo = new THREE.RingGeometry(zone.radius - 0.12, zone.radius, 48);
+  ringGeo.rotateX(-Math.PI / 2);
+  const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+    color: 0x3dffa0, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false
+  }));
+  ring.position.set(0, 0.03, 0);
+  group.add(ring);
+
+  const fillGeo = new THREE.CircleGeometry(zone.radius, 48);
+  fillGeo.rotateX(-Math.PI / 2);
+  const fill = new THREE.Mesh(fillGeo, new THREE.MeshBasicMaterial({
+    color: 0x3dffa0, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false
+  }));
+  fill.position.set(0, 0.02, 0);
+  group.add(fill);
+
+  scene.add(group);
+  return group;
+}
+
 /**
- * Constrói o mapa no scene e devolve { walls: [{min,max}], spawnPoints: [Vector3], size }
+ * Constrói o mapa no scene e devolve
+ * { walls: [{min,max}], spawnPoints: [Vector3], size, shopZone }
+ * `opts.includeShop` (default false) liga o balcão/zona segura da loja -
+ * só faz sentido no modo Solo, por isso o multijogador não o pede.
  */
-export function buildMap(scene, key) {
+export function buildMap(scene, key, opts = {}) {
   const def = MAP_DEFS[key] || MAP_DEFS.casa_banho;
   const size = def.size;
   const walls = [];
@@ -189,5 +243,11 @@ export function buildMap(scene, key) {
   dir.position.set(10, 20, 10);
   scene.add(dir);
 
-  return { walls, spawnPoints, size, bounds: half - 1.2 };
+  let shopZone = null;
+  if (opts.includeShop && def.shopZone) {
+    shopZone = { ...def.shopZone };
+    buildShopStall(scene, shopZone);
+  }
+
+  return { walls, spawnPoints, size, bounds: half - 1.2, shopZone };
 }
