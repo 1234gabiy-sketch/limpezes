@@ -302,7 +302,9 @@ export class Game {
     this.viewmodelGroup.clear();
     const skin = (this.myAvatarOptions && this.myAvatarOptions.weaponSkin) || 'padrao';
     const model = buildWeaponModel(key, skin);
-    model.position.set(0.28, -0.26, -0.55);
+    // Um pouco mais centrada/perto do que antes, para a arma (e o recuo ao
+    // disparar) ficarem bem visíveis em vez de escondidos no canto do ecrã.
+    model.position.set(0.22, -0.2, -0.46);
     model.rotation.y = Math.PI;
     this.viewmodelGroup.add(model);
     this.currentWeaponModel = model;
@@ -746,7 +748,10 @@ export class Game {
     const dir = new THREE.Vector3();
     this.camera.getWorldDirection(dir);
     dir.y = 0; dir.normalize();
-    const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0)).negate();
+    // cross(frente, cima) já dá o vetor para a DIREITA da câmara (convenção
+    // padrão do Three.js: +X direita, +Y cima, -Z frente) - um .negate() a
+    // mais aqui estava a inverter para a esquerda, trocando A/D e o joystick.
+    const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0));
 
     const move = new THREE.Vector3();
     move.addScaledVector(dir, forward);
@@ -808,29 +813,46 @@ export class Game {
       jumpOffset += Math.sin(Math.max(0, Math.min(1, p)) * Math.PI) * 0.05;
     }
 
-    let reloadOffsetY = 0, reloadRotX = 0;
+    let reloadOffsetY = 0, reloadRotX = 0, reloadRotZ = 0;
     if (now < this.viewReloadUntil && this.viewReloadMs > 0) {
       const p = 1 - (this.viewReloadUntil - now) / this.viewReloadMs;
       const curve = Math.sin(Math.max(0, Math.min(1, p)) * Math.PI);
-      reloadOffsetY = -curve * 0.12;
-      reloadRotX = curve * 0.5;
+      // Mergulho + inclinação bem exagerados, de propósito: a arma desce e
+      // vira quase de lado, para a recarga ser impossível de não notar.
+      reloadOffsetY = -curve * 0.22;
+      reloadRotX = curve * 0.75;
+      reloadRotZ = curve * 0.35;
     }
 
-    let recoilOffsetZ = 0, recoilRotX = 0;
+    let recoilOffsetZ = 0, recoilRotX = 0, camKick = 0;
     if (now < this.viewRecoilUntil) {
       const ms = this.viewRecoilIsMelee ? MELEE_ANIM_MS : SHOOT_ANIM_MS;
       const p = Math.max(0, Math.min(1, 1 - (this.viewRecoilUntil - now) / ms));
       if (this.viewRecoilIsMelee) {
-        recoilOffsetZ = -Math.sin(p * Math.PI) * 0.18;
+        recoilOffsetZ = -Math.sin(p * Math.PI) * 0.3;
       } else {
         const kick = Math.sin(p * Math.PI) * (1 - p);
-        recoilOffsetZ = kick * 0.09;
-        recoilRotX = -kick * 0.14;
+        // Recuo bem mais forte que antes, para se notar mesmo com a arma
+        // no canto do ecrã (dobrei a amplitude face à primeira versão).
+        recoilOffsetZ = kick * 0.17;
+        recoilRotX = -kick * 0.3;
+        camKick = -kick * 0.035; // pequeno "kick" de câmara, clássico de FPS
       }
     }
 
     group.position.set(bobX, bobY + jumpOffset + reloadOffsetY, recoilOffsetZ);
-    group.rotation.set(reloadRotX + recoilRotX, 0, 0);
+    group.rotation.set(reloadRotX + recoilRotX, 0, reloadRotZ);
+
+    // O kick de câmara é aplicado de forma incremental (só a diferença face ao
+    // frame anterior) para nunca "roubar" permanentemente a mira do jogador -
+    // sobe no disparo e desce sozinho outra vez exatamente à mesma posição.
+    const camDelta = camKick - (this._lastCamKick || 0);
+    if (camDelta !== 0) {
+      this.camera.rotation.x += camDelta;
+      const limit = Math.PI / 2 - 0.01;
+      this.camera.rotation.x = Math.max(-limit, Math.min(limit, this.camera.rotation.x));
+    }
+    this._lastCamKick = camKick;
   }
 
   // Efeito de "queda" em 1ª pessoa ao morrer: baixa a câmara gradualmente,
