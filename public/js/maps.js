@@ -34,12 +34,77 @@ function noisy(base, dark, light) {
   });
 }
 
+// Texturas pixel art de verdade (desenhadas com o conector Pixelwright, não
+// placeholders proceduais): cada grelha é 16x16, um carácter por pixel,
+// e "legend" mapeia o carácter para a cor hex. Isto substitui o checker de
+// 2 cores por padrões de azulejo/chão com grout, scuffs e chapa metálica -
+// continua tudo a renderizar como THREE.CanvasTexture (NearestFilter, 3D),
+// não é nenhum "asset" externo a descarregar.
+function tileTexture(rows, legend) {
+  return pixelTexture((ctx, s) => {
+    for (let y = 0; y < rows.length; y++) {
+      const row = rows[y];
+      for (let x = 0; x < row.length; x++) {
+        const hex = legend[row[x]];
+        if (!hex) continue;
+        ctx.fillStyle = hex;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+  }, rows.length);
+}
+
+// --- Casa de Banho Gigante: azulejo cerâmico com grout ---
+const CASA_BANHO_LEGEND = { C: '#729ca6', D: '#9fd3d8', E: '#cefdfb', V: '#2e5464', y: '#2e86de' };
+const CASA_BANHO_FLOOR = [
+  'VVVVVVVVVVVVVVVV', 'VEEEEEEEVEEEEEEE', 'VDDDDDDDVDDDDDDD', 'VDDDDDDDVDDDDDDD',
+  'VDDDDDDDVDDDDDDD', 'VDDDDDDDVDDDDDDD', 'VDDDDDDDVDDDDDDD', 'VCCCCCCCVCCCCCCC',
+  'VVVVVVVVVVVVVVVV', 'VEEEEEEEVEEEEEEE', 'VDDDDDDDVDDDDDDD', 'VDDDDDDDVDDDDDDD',
+  'VDDDDDDDVDDDDDDD', 'VDDDDDDDVDDDDDDD', 'VDDDDDDDVDDDDDDD', 'VCCCCCCCVCCCCCCC'
+];
+const CASA_BANHO_WALL = [
+  'yyyyyyyyyyyyyyyy', 'yEEEEEEEEEEEEEEy', 'yDDDDDDDDDDDDDDy', 'yDDDDDDDDDDDDDDy',
+  'yDDDDDDDDDDDDDDy', 'yDDDDDDDDDDDDDDy', 'yDDDDDDDDDDDDDDy', 'yCCCCCCCCCCCCCCy',
+  'yyyyyyyyyyyyyyyy', 'yEEEEEEEEEEEEEEy', 'yDDDDDDDDDDDDDDy', 'yDDDDDDDDDDDDDDy',
+  'yDDDDDDDDDDDDDDy', 'yDDDDDDDDDDDDDDy', 'yDDDDDDDDDDDDDDy', 'yyyyyyyyyyyyyyyy'
+];
+
+// --- Supermercado Escorregadio: linóleo com manchas + painel bege ---
+const SUPERMERCADO_LEGEND = { F: '#6e5f47', H: '#cfc79f', I: '#fcf2cf', J: '#615647', K: '#918773', L: '#c2bca2', M: '#f8f2da' };
+const SUPERMERCADO_FLOOR = [
+  'HHHHHHHHHHHHHHHH', 'HHHHHHHHHHHHHHHH', 'HHFFFHHHHHHHHHHH', 'HHFFFHHHHHHHHHHH',
+  'HHHHHHHHHHHHHHHH', 'HHHHHHHHHHIIIHHH', 'HHHHHHHHHHIIIHHH', 'HHHHHHHHHHHHHHHH',
+  'HHHHHHHHHHHHHHHH', 'HHHHHHFFFHHHHHHH', 'HHHHHHFFFHHHHHHH', 'HHHHHHHHHHHHHHHH',
+  'HIIIHHHHHHHHHHHH', 'HIIIHHHHHHHHHHHH', 'HHHHHHHHHHHHHHHH', 'HHHHHHHHHHHHHHHH'
+];
+const SUPERMERCADO_WALL = [
+  'JJJJJJJJJJJJJJJJ', 'JMMMMMMMMMMMMMMJ', 'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ',
+  'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ',
+  'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ',
+  'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ', 'JKKKKKKKKKKKKKKJ', 'JJJJJJJJJJJJJJJJ'
+];
+
+// --- Cozinha Industrial: chapa de aço diamantada + azulejo de parede ---
+const COZINHA_LEGEND = { B: '#7d8888', H: '#aebcbc', S: '#4e5858', V: '#2e5464', C: '#646e6e', D: '#94a1a1', E: '#c7d6d6' };
+const COZINHA_FLOOR = [
+  'BHBSBHBSBHBSBHBS', 'HHSBHHSBHHSBHHSB', 'BSBHBSBHBSBHBSBH', 'SBHHSBHHSBHHSBHH',
+  'BHBSBHBSBHBSBHBS', 'HHSBHHSBHHSBHHSB', 'BSBHBSBHBSBHBSBH', 'SBHHSBHHSBHHSBHH',
+  'BHBSBHBSBHBSBHBS', 'HHSBHHSBHHSBHHSB', 'BSBHBSBHBSBHBSBH', 'SBHHSBHHSBHHSBHH',
+  'BHBSBHBSBHBSBHBS', 'HHSBHHSBHHSBHHSB', 'BSBHBSBHBSBHBSBH', 'SBHHSBHHSBHHSBHH'
+];
+const COZINHA_WALL = [
+  'VVVVVVVVVVVVVVVV', 'VEEEEEEEVDDDDDDD', 'VEEEEEEEVDDDDDDD', 'VEEEEEEEVDDDDDDD',
+  'VEEEEEEEVDDDDDDD', 'VEEEEEEEVDDDDDDD', 'VEEEEEEEVDDDDDDD', 'VCCCCCCCVCCCCCCC',
+  'VVVVVVVVVVVVVVVV', 'VDDDDDDDVEEEEEEE', 'VDDDDDDDVEEEEEEE', 'VDDDDDDDVEEEEEEE',
+  'VDDDDDDDVEEEEEEE', 'VDDDDDDDVEEEEEEE', 'VDDDDDDDVEEEEEEE', 'VCCCCCCCVCCCCCCC'
+];
+
 const MAP_DEFS = {
   casa_banho: {
     label: 'Casa de Banho Gigante',
-    floorTex: () => checker('#bfe8ec', '#9fd3d8'),
-    wallTex: () => checker('#eaf7f8', '#cdeef0'),
-    ceilTex: () => checker('#d8f2f3', '#c3e9ea'),
+    floorTex: () => tileTexture(CASA_BANHO_FLOOR, CASA_BANHO_LEGEND),
+    wallTex: () => tileTexture(CASA_BANHO_WALL, CASA_BANHO_LEGEND),
+    ceilTex: () => tileTexture(CASA_BANHO_FLOOR, CASA_BANHO_LEGEND),
     fog: 0xcdeef0,
     accent: 0x2e86de,
     size: 42,
@@ -48,8 +113,8 @@ const MAP_DEFS = {
   },
   supermercado: {
     label: 'Supermercado Escorregadio',
-    floorTex: () => checker('#e8e3c9', '#cfc79f'),
-    wallTex: () => noisy('#d7d2bd', '#c2bca2', '#eee9d4'),
+    floorTex: () => tileTexture(SUPERMERCADO_FLOOR, SUPERMERCADO_LEGEND),
+    wallTex: () => tileTexture(SUPERMERCADO_WALL, SUPERMERCADO_LEGEND),
     ceilTex: () => checker('#f2f0df', '#e4e0c8'),
     fog: 0xe4e0c8,
     accent: 0xff8f1f,
@@ -59,8 +124,8 @@ const MAP_DEFS = {
   },
   cozinha: {
     label: 'Cozinha Industrial',
-    floorTex: () => checker('#c9d6d6', '#aebcbc'),
-    wallTex: () => checker('#dfeaea', '#c7d6d6'),
+    floorTex: () => tileTexture(COZINHA_FLOOR, COZINHA_LEGEND),
+    wallTex: () => tileTexture(COZINHA_WALL, COZINHA_LEGEND),
     ceilTex: () => noisy('#9aa6a6', '#828e8e', '#b2bebe'),
     fog: 0xb9c6c6,
     accent: 0xd7263d,
