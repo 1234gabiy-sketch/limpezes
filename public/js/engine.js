@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { buildMap } from './maps.js';
-import { buildAvatar, colorIdToHex, poseIdle, poseWalk, poseShoot, poseMelee, poseDeath } from './avatar.js';
+import { buildAvatar, colorIdToHex, poseIdle, poseWalk, poseJump, poseShoot, poseMelee, poseDeath } from './avatar.js';
 import { buildWeaponModel, getWeapon, WEAPON_ORDER, STARTER_WEAPONS, WEAPON_PRICES, AMMO_REFILL_PRICE } from './weapons.js';
 import { createBots } from './bots.js';
 import * as Net from './network.js';
@@ -191,6 +191,7 @@ export class Game {
     }
 
     this.setWeapon(this.isBoss ? 'cacadeira_desentupidor' : 'spray_limpa_vidros');
+    this.rebuildSelfBody();
     this.buildMinimapBackground();
     this.running = true;
     this.paused = false;
@@ -728,6 +729,7 @@ export class Game {
       this.updateMovement(dt);
       this.updateLocalDeathFall(dt);
       this.updateViewmodel(dt);
+      this.updateSelfLegs(dt);
       this.updateGrenades(dt);
       this.updateTracers();
       this.updateRemoteInterpolation(dt);
@@ -791,6 +793,63 @@ export class Game {
       this.landBobUntil = performance.now() + 150;
     }
     this.wasOnGroundLastFrame = this.onGround;
+  }
+
+  // Corpo em 1ª pessoa: constrói o MESMO avatar (cubos) do jogador, mas só
+  // mostra as pernas - o resto (tronco, visor, braços, mochila, chapéu) fica
+  // escondido porque ocuparia o ecrã todo tão perto da câmara. É construído
+  // com o avatar/cor escolhidos no editor, por isso "copia" o visual feito
+  // ali para dentro do jogo propriamente dito.
+  rebuildSelfBody() {
+    if (this.selfLegsGroup) { this.scene.remove(this.selfLegsGroup); }
+    const colorHex = colorIdToHex((this.myAvatarOptions && this.myAvatarOptions.color) || 'azul');
+    const outfit = (this.myAvatarOptions && this.myAvatarOptions.outfit) || 'nenhum';
+    const group = buildAvatar({ colorHex, outfit, hat: 'nenhum' });
+    const rig = group.userData.rig;
+    // Esconde tudo menos os dois pivots das pernas (o resto - tronco, visor,
+    // braços, mochila, roupa extra - fica todo dentro de `hips.children`).
+    rig.hips.children.forEach(child => {
+      if (child !== rig.legL && child !== rig.legR) child.visible = false;
+    });
+    group.renderOrder = 10;
+    this.selfLegsGroup = group;
+    this.selfLegsRig = rig;
+    this.selfLegT = 0;
+    this.scene.add(group);
+  }
+
+  // Atualiza a posição/animação das pernas em 1ª pessoa a cada frame: seguem
+  // a posição e o YAW da câmara (não o pitch - daí dares conta delas ao
+  // olhares para baixo, como seria de esperar), com a mesma animação de
+  // andar/salto usada nos bots e jogadores remotos.
+  updateSelfLegs(dt) {
+    const group = this.selfLegsGroup;
+    if (!group) return;
+    const visible = this.alive && this.running;
+    group.visible = visible;
+    if (!visible) return;
+
+    const pos = this.yawObject.position;
+    const dir = new THREE.Vector3();
+    this.camera.getWorldDirection(dir);
+    dir.y = 0;
+    if (dir.lengthSq() > 0.0001) dir.normalize();
+    group.position.set(pos.x + dir.x * 0.18, pos.y - PLAYER_HEIGHT, pos.z + dir.z * 0.18);
+    group.rotation.y = this.camera.rotation.y;
+
+    const moving = this.onGround && (
+      this.keys['KeyW'] || this.keys['KeyA'] || this.keys['KeyS'] || this.keys['KeyD'] ||
+      Math.abs(this.touchMove.x) > 0.1 || Math.abs(this.touchMove.y) > 0.1
+    );
+    if (moving) this.selfLegT += dt * (this.keys['ShiftLeft'] ? 11 : 8);
+
+    if (!this.onGround) {
+      poseJump(this.selfLegsRig);
+    } else if (moving) {
+      poseWalk(this.selfLegsRig, this.selfLegT, 1);
+    } else {
+      poseIdle(this.selfLegsRig);
+    }
   }
 
   // Animação do viewmodel (arma em 1ª pessoa): balanço ao andar, mergulho ao

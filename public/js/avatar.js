@@ -41,6 +41,58 @@ function boxMesh(w, h, d, color, opts) {
   return mesh;
 }
 
+// --- Textura de tecido do fato, desenhada no conector Pixelwright --------
+// Padrão de tecido cinzento (textura/entrelaçado + costura central) feito no
+// estúdio pixel art e copiado para aqui como grelha de carateres - depois
+// tingido (multiply) com a cor do fato escolhida no editor, para que os 12
+// tons continuem todos a funcionar com a mesma textura desenhada à mão em
+// vez de cubos lisos de cor sólida.
+const SUIT_FABRIC_ROWS = [
+  'Z010Z01YY010Z010',
+  '010Z010Z010Z010Z',
+  '10Z010ZYY0Z010Z0',
+  '0Z010Z010Z010Z01'
+];
+const SUIT_FABRIC_LEGEND = { '0': '#c4c4c4', '1': '#dcdcdc', Y: '#8a8a8a', Z: '#a8a8a8' };
+const suitTextureCache = new Map();
+
+function buildSuitTexture(colorHex) {
+  const cached = suitTextureCache.get(colorHex);
+  if (cached) return cached;
+
+  const size = 16;
+  const canvas = document.createElement('canvas');
+  canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  for (let y = 0; y < size; y++) {
+    const row = SUIT_FABRIC_ROWS[y % SUIT_FABRIC_ROWS.length];
+    for (let x = 0; x < size; x++) {
+      ctx.fillStyle = SUIT_FABRIC_LEGEND[row[x]];
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  // "multiply" preserva as sombras e a costura do tecido cinzento, só muda
+  // o tom base - assim a mesma textura serve para as 12 cores do editor.
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.fillStyle = '#' + new THREE.Color(colorHex).getHexString();
+  ctx.fillRect(0, 0, size, size);
+  ctx.globalCompositeOperation = 'source-over';
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  suitTextureCache.set(colorHex, tex);
+  return tex;
+}
+
+function fabricMesh(w, h, d, colorHex) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ map: buildSuitTexture(colorHex) }));
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
 function shade(hex, amt) {
   const c = new THREE.Color(hex);
   const hsl = {};
@@ -53,7 +105,7 @@ function shade(hex, amt) {
 function makeLimb(pivotY, len, size, color, sideX) {
   const pivot = new THREE.Group();
   pivot.position.set(sideX, pivotY, 0);
-  const mesh = boxMesh(size.w, len, size.d, color);
+  const mesh = fabricMesh(size.w, len, size.d, color);
   mesh.position.set(0, -len / 2, 0);
   pivot.add(mesh);
   return pivot;
@@ -71,8 +123,11 @@ export function buildAvatar(options = {}) {
   const colorHex = options.colorHex ?? 0x2e86de;
   const outfit = options.outfit || 'nenhum';
   const hat = options.hat || 'nenhum';
-  const legColor = shade(colorHex, -0.35);
-  const armColor = shade(colorHex, -0.1);
+  // Valores de sombra mais suaves do que antes: agora a textura de tecido
+  // (fabricMesh) já traz o seu próprio contraste de sombra/costura - escurecer
+  // demais aqui por cima deixava as pernas quase pretas depois do "multiply".
+  const legColor = shade(colorHex, -0.15);
+  const armColor = shade(colorHex, -0.06);
 
   const root = new THREE.Group();
   root.name = 'avatar';
@@ -87,8 +142,8 @@ export function buildAvatar(options = {}) {
   const legR = makeLimb(LEG_PIVOT_Y, LEG_LEN, LEG_SIZE, legColor, 0.13);
   hips.add(legL, legR);
 
-  // --- Corpo: um único cubo (torso) ---
-  const bodyMesh = boxMesh(BODY_SIZE.w, BODY_H, BODY_SIZE.d, colorHex);
+  // --- Corpo: um único cubo (torso), com a textura de tecido tingida pela cor ---
+  const bodyMesh = fabricMesh(BODY_SIZE.w, BODY_H, BODY_SIZE.d, colorHex);
   bodyMesh.position.set(0, BODY_CENTER_Y, 0);
   hips.add(bodyMesh);
 

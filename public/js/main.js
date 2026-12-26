@@ -54,7 +54,11 @@ function createGame() {
         document.getElementById('click-to-play').classList.add('hidden-flex');
         document.getElementById('click-to-play').classList.remove('active');
         document.getElementById('pause-overlay').classList.remove('active');
-      } else if (matchStarted) {
+      } else if (matchStarted && !shopOpen) {
+        // Nota: ao abrir a loja também se liberta o cursor (unlockPointer),
+        // o que disparava este callback com locked=false e mostrava o
+        // menu de pausa por cima da loja ao mesmo tempo - daí o "continua"
+        // a aparecer dentro da loja e o rato a desaparecer sem fechar nada.
         document.getElementById('pause-overlay').classList.add('active');
       }
     },
@@ -141,6 +145,7 @@ document.getElementById('btn-leave-lobby').onclick = () => {
 
 document.getElementById('btn-resume').onclick = () => {
   document.getElementById('pause-overlay').classList.remove('active');
+  if (shopOpen) { closeShop(); return; } // rede de segurança, caso a loja ainda esteja aberta por baixo
   game.paused = false;
   game.lockPointer();
 };
