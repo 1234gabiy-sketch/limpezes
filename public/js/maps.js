@@ -191,6 +191,149 @@ function buildShopStall(scene, zone) {
   return group;
 }
 
+// --- Props "a sério" desenhados e validados no conector Everything_3D (CAD
+// paramétrico, não é Meshy nem engine 2D): a geometria em si (pedestal +
+// esfera achatada da sanita, postes/tábuas/latas da prateleira, corpo +
+// queimadores do fogão) foi modelada em OpenSCAD lá fora, o conector
+// confirmou superfície fechada/volume válido/malha sem erros para as 3
+// peças, e aqui está traduzida 1:1 para as mesmas primitivas em Three.js
+// (o Everything_3D não devolve bytes de malha através da chamada da
+// ferramenta, só um link; por isso não há um .glb para "importar" - a
+// geometria validada é escrita diretamente, sem precisar de descarregar
+// nada de fora).
+
+function buildSanitaGigante(scene, walls, cx, cz) {
+  const g = new THREE.Group();
+  const matBody = new THREE.MeshLambertMaterial({ color: 0xf2f5f5 });
+  const matTank = new THREE.MeshLambertMaterial({ color: 0xe3ebeb });
+  const matBtn = new THREE.MeshLambertMaterial({ color: 0x9fb8b8 });
+
+  const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.52, 0.45, 16), matBody);
+  pedestal.position.y = 0.225;
+  g.add(pedestal);
+
+  const bowl = new THREE.Mesh(new THREE.SphereGeometry(0.62, 16, 12), matBody);
+  bowl.scale.set(1, 1, 0.85);
+  bowl.position.y = 0.66;
+  g.add(bowl);
+
+  const lid = new THREE.Mesh(new THREE.SphereGeometry(0.65, 16, 12), matTank);
+  lid.scale.set(1, 0.3, 0.85);
+  lid.position.y = 1.1;
+  g.add(lid);
+
+  const cistern = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.0, 0.5), matTank);
+  cistern.position.set(0, 1.48, -0.75);
+  g.add(cistern);
+
+  const cisternLid = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.08, 0.6), matTank);
+  cisternLid.position.set(0, 2.0, -0.75);
+  g.add(cisternLid);
+
+  const button = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.05, 12), matBtn);
+  button.rotation.x = Math.PI / 2;
+  button.position.set(0, 1.98, -1.06);
+  g.add(button);
+
+  g.position.set(cx, 0, cz);
+  g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  scene.add(g);
+  walls.push({
+    min: new THREE.Vector3(cx - 0.75, 0, cz - 1.3),
+    max: new THREE.Vector3(cx + 0.75, 2.05, cz + 0.75)
+  });
+}
+
+function buildPrateleiraMercado(scene, walls, cx, cz) {
+  const g = new THREE.Group();
+  const matPost = new THREE.MeshLambertMaterial({ color: 0x8a7752 });
+  const matShelf = new THREE.MeshLambertMaterial({ color: 0xb89f6e });
+  const canColors = [0xd7263d, 0x2e86de, 0xf4c430];
+  const W = 1.4, D = 0.5, H = 2.1;
+
+  for (const sx of [-W / 2 + 0.05, W / 2 - 0.05]) {
+    for (const sz of [-D / 2 + 0.05, D / 2 - 0.05]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.05, H, 0.05), matPost);
+      post.position.set(sx, H / 2, sz);
+      g.add(post);
+    }
+  }
+
+  const shelfYs = [0.25, 0.85, 1.45, 1.95];
+  for (const y of shelfYs) {
+    const shelf = new THREE.Mesh(new THREE.BoxGeometry(W, 0.04, D), matShelf);
+    shelf.position.set(0, y, 0);
+    g.add(shelf);
+  }
+
+  shelfYs.slice(1).forEach((y, rowIdx) => {
+    const canMat = new THREE.MeshLambertMaterial({ color: canColors[rowIdx % canColors.length] });
+    const n = 6;
+    for (let i = 0; i < n; i++) {
+      const can = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.11, 10), canMat);
+      can.position.set(-W / 2 + (i + 0.5) * (W / n), y + 0.07, 0);
+      g.add(can);
+    }
+  });
+
+  g.position.set(cx, 0, cz);
+  g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  scene.add(g);
+  walls.push({
+    min: new THREE.Vector3(cx - W / 2, 0, cz - D / 2),
+    max: new THREE.Vector3(cx + W / 2, H, cz + D / 2)
+  });
+}
+
+function buildFogaoIndustrial(scene, walls, cx, cz) {
+  const g = new THREE.Group();
+  const matBody = new THREE.MeshLambertMaterial({ color: 0x3a3f3f });
+  const matDoor = new THREE.MeshLambertMaterial({ color: 0x1d1f1f });
+  const matHandle = new THREE.MeshLambertMaterial({ color: 0xc7d6d6 });
+  const matBurner = new THREE.MeshLambertMaterial({ color: 0x4e5858 });
+  const matKnob = new THREE.MeshLambertMaterial({ color: 0xd7263d });
+  const W = 1.8, D = 1.3, H = 1.0;
+
+  const body = new THREE.Mesh(new THREE.BoxGeometry(W, H, D), matBody);
+  body.position.set(0, H / 2, 0);
+  g.add(body);
+
+  const door = new THREE.Mesh(new THREE.BoxGeometry(W * 0.55, H * 0.55, 0.03), matDoor);
+  door.position.set(0, H * 0.32, D / 2 + 0.015);
+  g.add(door);
+
+  const handle = new THREE.Mesh(new THREE.BoxGeometry(W * 0.45, 0.03, 0.04), matHandle);
+  handle.position.set(0, H * 0.32 + H * 0.2, D / 2 + 0.03);
+  g.add(handle);
+
+  for (const bx of [-W * 0.22, W * 0.22]) {
+    for (const bz of [-D * 0.22, D * 0.22]) {
+      const burner = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.015, 14), matBurner);
+      burner.position.set(bx, H + 0.01, bz);
+      g.add(burner);
+      const grate = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.02, 6, 14), matBurner);
+      grate.rotation.x = Math.PI / 2;
+      grate.position.set(bx, H + 0.03, bz);
+      g.add(grate);
+    }
+  }
+
+  [-0.3, -0.1, 0.1, 0.3].forEach((kx) => {
+    const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.03, 10), matKnob);
+    knob.rotation.z = Math.PI / 2;
+    knob.position.set(kx * W, H * 0.25, D / 2 + 0.02);
+    g.add(knob);
+  });
+
+  g.position.set(cx, 0, cz);
+  g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  scene.add(g);
+  walls.push({
+    min: new THREE.Vector3(cx - W / 2, 0, cz - D / 2),
+    max: new THREE.Vector3(cx + W / 2, H + 0.05, cz + D / 2)
+  });
+}
+
 /**
  * Constrói o mapa no scene e devolve
  * { walls: [{min,max}], spawnPoints: [Vector3], size, shopZone }
@@ -261,7 +404,7 @@ export function buildMap(scene, key, opts = {}) {
     addWall(8, 0, 1, 20, 4.5);
     addWall(0, 10, 16, 1, 4.5);
     addWall(0, -10, 16, 1, 4.5);
-    for (let i = -1; i <= 1; i++) addProp(i * 10, 14, 2, 3, 2); // sanitas gigantes (caixas)
+    for (let i = -1; i <= 1; i++) buildSanitaGigante(scene, walls, i * 10, 14); // sanitas gigantes a sério
     addProp(-14, -14, 4, 2.6, 2, accentMat);
     addProp(14, -14, 4, 2.6, 2, accentMat);
     // Nota: os pontos de spawn têm de ficar FORA das caixas de colisão acima
@@ -279,6 +422,8 @@ export function buildMap(scene, key, opts = {}) {
     }
     addWall(0, 20, size - 4, 1, 4);
     addWall(0, -20, size - 4, 1, 4);
+    buildPrateleiraMercado(scene, walls, -20, 8); // prateleira a sério, com latas
+    buildPrateleiraMercado(scene, walls, 20, -14);
     // Pontos de spawn afastados das paredes internas (z=±20) e das prateleiras.
     spawnPoints.push(
       new THREE.Vector3(-20, 1.6, 16), new THREE.Vector3(20, 1.6, 16),
@@ -291,6 +436,7 @@ export function buildMap(scene, key, opts = {}) {
     for (let gx = -1; gx <= 1; gx++) {
       for (let gz = -1; gz <= 1; gz++) {
         if (gx === 0 && gz === 0) continue;
+        if (gx === 0 && gz === 1) { buildFogaoIndustrial(scene, walls, gx * 14, gz * 14); continue; } // fogão a sério
         addProp(gx * 14, gz * 14, 5, 2.4, 3, accentMat);
       }
     }
