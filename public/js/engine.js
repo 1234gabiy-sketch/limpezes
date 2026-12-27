@@ -806,10 +806,12 @@ export class Game {
     const outfit = (this.myAvatarOptions && this.myAvatarOptions.outfit) || 'nenhum';
     const group = buildAvatar({ colorHex, outfit, hat: 'nenhum' });
     const rig = group.userData.rig;
-    // Esconde tudo menos os dois pivots das pernas (o resto - tronco, visor,
-    // braços, mochila, roupa extra - fica todo dentro de `hips.children`).
+    // Mostra o corpo todo (pernas + tronco + braços) ao olhar para baixo -
+    // só o visor/mochila/chapéu ficam escondidos (iriam colar-se à própria
+    // câmara, sem sentido nenhum vê-los por dentro da própria cabeça).
+    const keepVisible = new Set([rig.legL, rig.legR, rig.armL, rig.armR, rig.bodyMesh]);
     rig.hips.children.forEach(child => {
-      if (child !== rig.legL && child !== rig.legR) child.visible = false;
+      if (!keepVisible.has(child)) child.visible = false;
     });
     group.renderOrder = 10;
     this.selfLegsGroup = group;
