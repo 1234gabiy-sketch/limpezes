@@ -171,8 +171,8 @@ export class Bot {
       if (dist < this.shootRange && this.shootCooldown <= 0) {
         // Só dispara se tiver mesmo linha de vista livre - sem isto os bots
         // acertavam (ou pareciam acertar) em alvos do outro lado de paredes.
-        const eyeFrom = this.position.clone(); eyeFrom.y += 0.95;
-        const eyeTo = nearest.position.clone(); eyeTo.y += 0.95;
+        const eyeFrom = this.position.clone(); eyeFrom.y += 1.5;
+        const eyeTo = nearest.position.clone(); eyeTo.y += 1.5;
         if (hasLineOfSight(eyeFrom, eyeTo, walls)) {
           this.shootCooldown = 0.9 + Math.random() * 0.6;
           const hit = Math.random() < 0.55; // bots não são snipers perfeitos

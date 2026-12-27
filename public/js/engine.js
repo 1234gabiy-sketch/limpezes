@@ -2,13 +2,26 @@
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { buildMap } from './maps.js';
-import { buildAvatar, colorIdToHex, poseIdle, poseWalk, poseJump, poseShoot, poseMelee, poseDeath } from './avatar.js';
+import { buildAvatar, buildFirstPersonBody, colorIdToHex, EYE_HEIGHT, poseIdle, poseWalk, poseJump, poseShoot, poseMelee, poseDeath } from './avatar.js';
 import { buildWeaponModel, getWeapon, WEAPON_ORDER, STARTER_WEAPONS, WEAPON_PRICES, AMMO_REFILL_PRICE } from './weapons.js';
 import { createBots } from './bots.js';
 import * as Net from './network.js';
 
 const PLAYER_RADIUS = 0.4;
-const PLAYER_HEIGHT = 1.7;
+const PLAYER_HEIGHT = EYE_HEIGHT;
+// Limites do olhar vertical: para baixo pára nos ~63°, o suficiente para ver o
+// corpo e o chão sem a câmara "entrar" no peito. Para cima é quase livre.
+// Tamanho/posição de cada arma no ecrã em 1ª pessoa (posição, rotação, escala).
+const VIEWMODEL_POSES = {
+  spray_limpa_vidros:     { pos: [0.23, -0.22, -0.52], rot: [0, 0.06, 0], scale: 0.72 },
+  ak_perfume:             { pos: [0.22, -0.22, -0.52], rot: [0, 0.06, 0], scale: 0.72 },
+  cacadeira_desentupidor: { pos: [0.22, -0.22, -0.52], rot: [0, 0.06, 0], scale: 0.72 },
+  granada_lixivia:        { pos: [0.27, -0.25, -0.56], rot: [0, -0.2, 0], scale: 0.65 },
+  martelo_esfregona:      { pos: [0.34, -0.28, -0.62], rot: [-0.45, 0, -0.28], scale: 0.52 }
+};
+const PITCH_DOWN = -1.1;
+const PITCH_UP = Math.PI / 2 - 0.05;
+const clampPitch = x => Math.max(PITCH_DOWN, Math.min(PITCH_UP, x));
 const GRAVITY = 22;
 const JUMP_SPEED = 7.5;
 const WALK_SPEED = 5.2;
@@ -32,6 +45,9 @@ export class Game {
     this.camera.rotation.order = 'YXZ';
 
     this.controls = new PointerLockControls(this.camera, canvas);
+    // O rato usa os mesmos limites (polar 0 = cima, PI = baixo).
+    this.controls.minPolarAngle = Math.PI / 2 - PITCH_UP;
+    this.controls.maxPolarAngle = Math.PI / 2 - PITCH_DOWN;
     this.controls.addEventListener('lock', () => this.hooks.onPointerLock && this.hooks.onPointerLock(true));
     this.controls.addEventListener('unlock', () => this.hooks.onPointerLock && this.hooks.onPointerLock(false));
 
@@ -140,9 +156,7 @@ export class Game {
   addLookDelta(dx, dy) {
     const sens = (this.settings.sens || 50) / 50;
     this.camera.rotation.y -= dx * 0.0032 * sens;
-    this.camera.rotation.x -= dy * 0.0032 * sens;
-    const limit = Math.PI / 2 - 0.01;
-    this.camera.rotation.x = Math.max(-limit, Math.min(limit, this.camera.rotation.x));
+    this.camera.rotation.x = clampPitch(this.camera.rotation.x - dy * 0.0032 * sens);
   }
 
   // ---------------------------------------------------------------------
@@ -244,7 +258,7 @@ export class Game {
     const rp = this.remotePlayers.get(id);
     if (!rp) return;
     rp.targetPos = new THREE.Vector3(data.pos.x, 0, data.pos.z);
-    rp.targetRotY = data.rot.y;
+    rp.targetRotY = data.rot.y + Math.PI;
     rp.weapon = data.weapon;
   }
 
@@ -263,7 +277,7 @@ export class Game {
     }
     if (def.type !== 'melee' && def.type !== 'grenade') {
       const origin = rp.group.position.clone();
-      origin.y += 1.0;
+      origin.y += 1.3;
       const dir = new THREE.Vector3(Math.sin(rp.group.rotation.y), 0, Math.cos(rp.group.rotation.y));
       const maxDist = def.range || 20;
       const wallDist = this.raycastWalls(origin, dir, maxDist);
@@ -302,11 +316,14 @@ export class Game {
     this.currentWeaponKey = key;
     this.viewmodelGroup.clear();
     const skin = (this.myAvatarOptions && this.myAvatarOptions.weaponSkin) || 'padrao';
-    const model = buildWeaponModel(key, skin);
+    const sleeve = colorIdToHex((this.myAvatarOptions && this.myAvatarOptions.color) || 'azul');
+    const model = buildWeaponModel(key, skin, sleeve);
     // Um pouco mais centrada/perto do que antes, para a arma (e o recuo ao
     // disparar) ficarem bem visíveis em vez de escondidos no canto do ecrã.
-    model.position.set(0.22, -0.2, -0.46);
-    model.rotation.y = Math.PI;
+    const view = VIEWMODEL_POSES[key] || VIEWMODEL_POSES.spray_limpa_vidros;
+    model.position.set(...view.pos);
+    model.rotation.set(...view.rot);
+    model.scale.setScalar(view.scale);
     this.viewmodelGroup.add(model);
     this.currentWeaponModel = model;
     this.hooks.onWeaponChange && this.hooks.onWeaponChange(this.weaponHudState());
@@ -517,19 +534,19 @@ export class Game {
   hitscan(def, spread) {
     const origin = this.camera.getWorldPosition(new THREE.Vector3());
     const dir = this.getAimDirection(spread);
-    const ray = new THREE.Raycaster(origin, dir, 0.1, def.range);
-
+    
     let closest = null;
     let closestDist = Infinity;
 
     const checkTargets = (list) => {
       list.forEach(t => {
         if (!t.alive) return;
-        const headPos = t.position.clone(); headPos.y += 1.1;
-        const dist = ray.ray.distanceToPoint(headPos);
-        const alongDist = origin.distanceTo(headPos);
-        if (dist < 0.6 && alongDist < closestDist && alongDist <= def.range) {
-          closestDist = alongDist; closest = t;
+        const s = t.scale || 1;
+        const min = new THREE.Vector3(t.position.x - 0.42 * s, t.position.y, t.position.z - 0.42 * s);
+        const max = new THREE.Vector3(t.position.x + 0.42 * s, t.position.y + 2.0 * s, t.position.z + 0.42 * s);
+        const hitDist = rayAABB(origin, dir, min, max);
+        if (hitDist !== null && hitDist < closestDist && hitDist <= def.range) {
+          closestDist = hitDist; closest = t;
         }
       });
     };
@@ -538,7 +555,7 @@ export class Game {
       checkTargets(this.bots);
     } else {
       const list = [];
-      this.remotePlayers.forEach((rp, id) => list.push({ id, alive: rp.alive, position: rp.group.position, team: rp.team }));
+      this.remotePlayers.forEach((rp, id) => list.push({ id, alive: rp.alive, position: rp.group.position, team: rp.team, scale: rp.group.scale.x }));
       checkTargets(list);
     }
 
@@ -729,7 +746,7 @@ export class Game {
       this.updateMovement(dt);
       this.updateLocalDeathFall(dt);
       this.updateViewmodel(dt);
-      this.updateSelfLegs(dt);
+      this.updateSelfBody(dt);
       this.updateGrenades(dt);
       this.updateTracers();
       this.updateRemoteInterpolation(dt);
@@ -795,63 +812,43 @@ export class Game {
     this.wasOnGroundLastFrame = this.onGround;
   }
 
-  // Corpo em 1ª pessoa: constrói o MESMO avatar (cubos) do jogador, mas só
-  // mostra as pernas - o resto (tronco, visor, braços, mochila, chapéu) fica
-  // escondido porque ocuparia o ecrã todo tão perto da câmara. É construído
-  // com o avatar/cor escolhidos no editor, por isso "copia" o visual feito
-  // ali para dentro do jogo propriamente dito.
+  // Corpo em 1ª pessoa: peito, cintura, pernas e botas na cor/roupa escolhidas
+  // no editor. A cabeça é a própria câmara e os braços vêm presos à arma.
   rebuildSelfBody() {
-    if (this.selfLegsGroup) { this.scene.remove(this.selfLegsGroup); }
+    if (this.selfBody) this.scene.remove(this.selfBody);
     const colorHex = colorIdToHex((this.myAvatarOptions && this.myAvatarOptions.color) || 'azul');
     const outfit = (this.myAvatarOptions && this.myAvatarOptions.outfit) || 'nenhum';
-    const group = buildAvatar({ colorHex, outfit, hat: 'nenhum' });
-    const rig = group.userData.rig;
-    // Mostra o corpo todo (pernas + tronco + braços) ao olhar para baixo -
-    // só o visor/mochila/chapéu ficam escondidos (iriam colar-se à própria
-    // câmara, sem sentido nenhum vê-los por dentro da própria cabeça).
-    const keepVisible = new Set([rig.legL, rig.legR, rig.armL, rig.armR, rig.bodyMesh]);
-    rig.hips.children.forEach(child => {
-      if (!keepVisible.has(child)) child.visible = false;
-    });
-    group.renderOrder = 10;
-    this.selfLegsGroup = group;
-    this.selfLegsRig = rig;
-    this.selfLegT = 0;
-    this.scene.add(group);
+    this.selfBody = buildFirstPersonBody({ colorHex, outfit });
+    if (this.isBoss) this.selfBody.scale.set(1.15, 1, 1.15);
+    this.selfWalkT = 0;
+    this.scene.add(this.selfBody);
   }
 
-  // Atualiza a posição/animação das pernas em 1ª pessoa a cada frame: seguem
-  // a posição e o YAW da câmara (não o pitch - daí dares conta delas ao
-  // olhares para baixo, como seria de esperar), com a mesma animação de
-  // andar/salto usada nos bots e jogadores remotos.
-  updateSelfLegs(dt) {
-    const group = this.selfLegsGroup;
-    if (!group) return;
-    const visible = this.alive && this.running;
-    group.visible = visible;
-    if (!visible) return;
+  // O corpo segue a posição e o YAW da câmara (não o pitch), um pouco atrás
+  // dela - a câmara está onde ficaria o visor, na frente da cabeça.
+  updateSelfBody(dt) {
+    const body = this.selfBody;
+    if (!body) return;
+    body.visible = this.alive;
+    if (!this.alive) return;
 
     const pos = this.yawObject.position;
-    const dir = new THREE.Vector3();
-    this.camera.getWorldDirection(dir);
-    dir.y = 0;
-    if (dir.lengthSq() > 0.0001) dir.normalize();
-    group.position.set(pos.x + dir.x * 0.18, pos.y - PLAYER_HEIGHT, pos.z + dir.z * 0.18);
-    group.rotation.y = this.camera.rotation.y;
+    const yaw = this.camera.rotation.y;
+    const back = 0.1;
+    body.position.set(pos.x + Math.sin(yaw) * back, pos.y - PLAYER_HEIGHT, pos.z + Math.cos(yaw) * back);
+    body.rotation.y = yaw + Math.PI;
 
     const moving = this.onGround && (
       this.keys['KeyW'] || this.keys['KeyA'] || this.keys['KeyS'] || this.keys['KeyD'] ||
       Math.abs(this.touchMove.x) > 0.1 || Math.abs(this.touchMove.y) > 0.1
     );
-    if (moving) this.selfLegT += dt * (this.keys['ShiftLeft'] ? 11 : 8);
+    if (moving) this.selfWalkT += dt * (this.keys['ShiftLeft'] ? 1.3 : 1);
 
-    if (!this.onGround) {
-      poseJump(this.selfLegsRig);
-    } else if (moving) {
-      poseWalk(this.selfLegsRig, this.selfLegT, 1);
-    } else {
-      poseIdle(this.selfLegsRig);
-    }
+    const rig = body.userData.rig;
+    if (!this.onGround) poseJump(rig);
+    else if (moving) poseWalk(rig, this.selfWalkT, 1);
+    else poseIdle(rig);
+    rig.hips.position.y = 0; // sem "bob": evita o peito entrar no ecrã ao andar
   }
 
   // Animação do viewmodel (arma em 1ª pessoa): balanço ao andar, mergulho ao
@@ -909,9 +906,7 @@ export class Game {
     // sobe no disparo e desce sozinho outra vez exatamente à mesma posição.
     const camDelta = camKick - (this._lastCamKick || 0);
     if (camDelta !== 0) {
-      this.camera.rotation.x += camDelta;
-      const limit = Math.PI / 2 - 0.01;
-      this.camera.rotation.x = Math.max(-limit, Math.min(limit, this.camera.rotation.x));
+      this.camera.rotation.x = clampPitch(this.camera.rotation.x + camDelta);
     }
     this._lastCamKick = camKick;
   }
@@ -999,7 +994,7 @@ export class Game {
 
     this.bots.forEach(b => {
       b.update(dt, targets, this.walls, (attacker, target, hit, dmg) => {
-        const origin = attacker.position.clone(); origin.y += 0.95;
+        const origin = attacker.position.clone(); origin.y += 1.3;
         const aim = new THREE.Vector3().subVectors(target.position, attacker.position);
         const fullDist = aim.length();
         aim.y = 0; aim.normalize();

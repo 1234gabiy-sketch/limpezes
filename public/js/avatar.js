@@ -22,17 +22,24 @@ export const SUIT_COLORS = [
 export const OUTFITS = ['nenhum', 'avental', 'gala', 'colete'];
 export const HATS = ['nenhum', 'mascara_gas', 'luva_cabeca', 'coroa', 'oculos'];
 
-// Medidas do rig (em unidades do mundo). Pernas penduradas de um pivot à
-// altura da anca para poderem rodar como um pêndulo na animação de andar.
-const LEG_PIVOT_Y = 0.5;
-const LEG_LEN = 0.5;
-const LEG_SIZE = { w: 0.16, d: 0.18 };
-const BODY_H = 0.6;
-const BODY_SIZE = { w: 0.5, d: 0.36 };
-const BODY_CENTER_Y = LEG_PIVOT_Y + BODY_H / 2;
-const ARM_PIVOT_Y = BODY_CENTER_Y + 0.22;
-const ARM_LEN = 0.46;
-const ARM_SIZE = { w: 0.14, d: 0.14 };
+// Medidas do rig (em unidades do mundo). O visor fica à altura dos olhos do
+// jogador (1.7), para a câmara em 1ª pessoa estar mesmo "na cabeça" do boneco.
+export const EYE_HEIGHT = 1.7;
+const LEG_PIVOT_Y = 0.64;
+const LEG_SIZE = { w: 0.22, d: 0.26 };
+const LEG_X = 0.15;
+const TORSO_BOTTOM = 0.62;
+const TORSO_TOP = 1.8;
+const BODY_SIZE = { w: 0.62, d: 0.42 };
+const BODY_H = TORSO_TOP - TORSO_BOTTOM;
+const BODY_CENTER_Y = TORSO_BOTTOM + BODY_H / 2;
+const VISOR_Y = 1.64;
+const HEAD_TOP_Y = TORSO_TOP + 0.18;
+const ARM_PIVOT_Y = 1.36;
+const ARM_LEN = 0.62;
+const ARM_SIZE = { w: 0.17, d: 0.19 };
+const BOOT_COLOR = 0x2a2d34;
+const FRONT_Z = BODY_SIZE.d / 2;
 
 function boxMesh(w, h, d, color, opts) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color, ...(opts || {}) }));
@@ -102,12 +109,34 @@ function shade(hex, amt) {
   return c.getHex();
 }
 
-function makeLimb(pivotY, len, size, color, sideX) {
+function addBox(parent, w, h, d, color, x, y, z, opts) {
+  const mesh = boxMesh(w, h, d, color, opts);
+  mesh.position.set(x, y, z);
+  parent.add(mesh);
+  return mesh;
+}
+
+// Perna: coxa/canela em tecido + bota. Tudo pendurado no pivot da anca.
+function makeLeg(color, sideX, z = 0) {
   const pivot = new THREE.Group();
-  pivot.position.set(sideX, pivotY, 0);
-  const mesh = fabricMesh(size.w, len, size.d, color);
-  mesh.position.set(0, -len / 2, 0);
-  pivot.add(mesh);
+  pivot.position.set(sideX, LEG_PIVOT_Y, z);
+  const leg = fabricMesh(LEG_SIZE.w, LEG_PIVOT_Y - 0.14, LEG_SIZE.d, color);
+  leg.position.y = -(LEG_PIVOT_Y - 0.14) / 2;
+  pivot.add(leg);
+  addBox(pivot, 0.24, 0.05, 0.28, 0x15171b, 0, -LEG_PIVOT_Y + 0.165, 0); // cano da bota
+  addBox(pivot, 0.24, 0.14, 0.36, BOOT_COLOR, 0, -LEG_PIVOT_Y + 0.07, 0.05); // bota
+  return pivot;
+}
+
+// Braço: manga em tecido + luva.
+function makeArm(color, sideX) {
+  const pivot = new THREE.Group();
+  pivot.position.set(sideX, ARM_PIVOT_Y, 0);
+  const sleeve = fabricMesh(ARM_SIZE.w, ARM_LEN - 0.14, ARM_SIZE.d, color);
+  sleeve.position.y = -(ARM_LEN - 0.14) / 2;
+  pivot.add(sleeve);
+  addBox(pivot, 0.19, 0.05, 0.21, 0xdfe6ea, 0, -ARM_LEN + 0.15, 0); // punho
+  addBox(pivot, 0.18, 0.14, 0.2, BOOT_COLOR, 0, -ARM_LEN + 0.06, 0.01); // luva
   return pivot;
 }
 
@@ -137,83 +166,123 @@ export function buildAvatar(options = {}) {
   const hips = new THREE.Group();
   root.add(hips);
 
-  // --- Pernas: dois cubos independentes, pendurados num pivot à altura da anca ---
-  const legL = makeLimb(LEG_PIVOT_Y, LEG_LEN, LEG_SIZE, legColor, -0.13);
-  const legR = makeLimb(LEG_PIVOT_Y, LEG_LEN, LEG_SIZE, legColor, 0.13);
+  // --- Pernas com botas ---
+  const legL = makeLeg(legColor, -LEG_X);
+  const legR = makeLeg(legColor, LEG_X);
   hips.add(legL, legR);
 
-  // --- Corpo: um único cubo (torso), com a textura de tecido tingida pela cor ---
+  // --- Corpo: o cubo do torso + dois degraus em cima para arredondar o topo ---
   const bodyMesh = fabricMesh(BODY_SIZE.w, BODY_H, BODY_SIZE.d, colorHex);
   bodyMesh.position.set(0, BODY_CENTER_Y, 0);
   hips.add(bodyMesh);
+  for (const [w, h, d, y] of [[0.54, 0.11, 0.36, TORSO_TOP + 0.055], [0.4, 0.07, 0.26, TORSO_TOP + 0.145]]) {
+    const cap = fabricMesh(w, h, d, colorHex);
+    cap.position.set(0, y, 0);
+    hips.add(cap);
+  }
+  // Cinto com fivela
+  addBox(hips, BODY_SIZE.w + 0.03, 0.09, BODY_SIZE.d + 0.03, 0x33363d, 0, 0.78, 0);
+  addBox(hips, 0.11, 0.07, 0.03, 0xf2c94c, 0, 0.78, FRONT_Z + 0.025);
 
-  // --- Braços: dois cubos, também pendurados de um pivot (ombro) ---
-  const armL = makeLimb(ARM_PIVOT_Y, ARM_LEN, ARM_SIZE, armColor, -(BODY_SIZE.w / 2 + 0.08));
-  const armR = makeLimb(ARM_PIVOT_Y, ARM_LEN, ARM_SIZE, armColor, (BODY_SIZE.w / 2 + 0.08));
+  // --- Braços com luvas ---
+  const armL = makeArm(armColor, -(BODY_SIZE.w / 2 + 0.09));
+  const armR = makeArm(armColor, BODY_SIZE.w / 2 + 0.09);
   hips.add(armL, armR);
 
-  // --- Visor: um cubo achatado, colado à frente do corpo (eixo local +Z = frente) ---
-  const visorMesh = boxMesh(0.32, 0.18, 0.08, 0x9fe8ff, { emissive: 0x114455 });
-  visorMesh.position.set(0, BODY_CENTER_Y + 0.14, BODY_SIZE.d / 2 + 0.04);
-  hips.add(visorMesh);
+  // --- Visor: moldura + vidro + reflexo (eixo local +Z = frente) ---
+  addBox(hips, 0.5, 0.3, 0.06, 0x23303a, 0, VISOR_Y, FRONT_Z + 0.03);
+  const visorMesh = addBox(hips, 0.42, 0.22, 0.06, 0x8fdcf5, 0, VISOR_Y, FRONT_Z + 0.06, { emissive: 0x114455 });
+  addBox(hips, 0.17, 0.06, 0.02, 0xf4fdff, 0.08, VISOR_Y + 0.055, FRONT_Z + 0.095, { emissive: 0x668899 });
 
-  // --- Mochila: um cubo nas costas (eixo local -Z) ---
-  const backpackMesh = boxMesh(0.26, 0.38, 0.18, shade(colorHex, -0.3));
-  backpackMesh.position.set(0, BODY_CENTER_Y, -(BODY_SIZE.d / 2 + 0.09));
-  hips.add(backpackMesh);
+  // --- Mochila nas costas, com tampa e tubo de spray ---
+  addBox(hips, 0.44, 0.6, 0.2, shade(colorHex, -0.22), 0, 1.18, -(FRONT_Z + 0.1));
+  addBox(hips, 0.36, 0.08, 0.16, shade(colorHex, -0.32), 0, 1.52, -(FRONT_Z + 0.09));
+  addBox(hips, 0.08, 0.34, 0.08, 0xd8dee3, 0.27, 1.22, -(FRONT_Z + 0.12));
 
   // --- Roupa opcional (cubos extra sobre o corpo) ---
   if (outfit === 'avental') {
-    const apron = boxMesh(0.4, 0.46, 0.06, 0xffffff);
-    apron.position.set(0, BODY_CENTER_Y - 0.03, BODY_SIZE.d / 2 + 0.01);
-    hips.add(apron);
+    addBox(hips, 0.48, 0.72, 0.05, 0xf4f4f4, 0, 0.98, FRONT_Z + 0.025);
+    addBox(hips, 0.24, 0.16, 0.03, 0xd5d9dd, 0, 0.92, FRONT_Z + 0.06);
   } else if (outfit === 'gala') {
-    const bow = boxMesh(0.14, 0.08, 0.06, 0x111111);
-    bow.position.set(0, BODY_CENTER_Y + 0.26, BODY_SIZE.d / 2 + 0.03);
-    const jacket = boxMesh(0.42, 0.42, 0.06, 0x111111);
-    jacket.position.set(0, BODY_CENTER_Y - 0.02, BODY_SIZE.d / 2 + 0.01);
-    hips.add(bow, jacket);
+    addBox(hips, 0.52, 0.6, 0.05, 0x151518, 0, 1.14, FRONT_Z + 0.02);
+    addBox(hips, 0.14, 0.5, 0.02, 0xf4f4f4, 0, 1.17, FRONT_Z + 0.055);
+    addBox(hips, 0.18, 0.09, 0.04, 0x8f1f2d, 0, 1.43, FRONT_Z + 0.07);
   } else if (outfit === 'colete') {
-    const vest = boxMesh(BODY_SIZE.w + 0.04, BODY_H - 0.1, BODY_SIZE.d + 0.04, 0x4a5a3a);
-    vest.position.set(0, BODY_CENTER_Y, 0);
-    const pouch = boxMesh(0.12, 0.12, 0.08, 0x2a2a2a);
-    pouch.position.set(0.2, BODY_CENTER_Y - 0.1, BODY_SIZE.d / 2 + 0.05);
-    hips.add(vest, pouch);
+    addBox(hips, BODY_SIZE.w + 0.05, 0.56, BODY_SIZE.d + 0.05, 0x4a5a3a, 0, 1.14, 0);
+    addBox(hips, 0.16, 0.16, 0.08, 0x2f3a26, -0.15, 0.98, FRONT_Z + 0.06);
+    addBox(hips, 0.16, 0.16, 0.08, 0x2f3a26, 0.15, 0.98, FRONT_Z + 0.06);
   }
 
-  // --- Chapéu / Máscara opcional (sobre o topo do corpo, atrás/à volta do visor) ---
-  const headTopY = BODY_CENTER_Y + BODY_H / 2;
+  // --- Chapéu / Máscara opcional ---
   if (hat === 'mascara_gas') {
-    const mask = boxMesh(0.3, 0.2, 0.22, 0x333333);
-    mask.position.set(0, BODY_CENTER_Y + 0.12, BODY_SIZE.d / 2 + 0.06);
-    const tube = boxMesh(0.06, 0.06, 0.2, 0x222222);
-    tube.rotation.y = Math.PI / 2;
-    tube.position.set(0.22, BODY_CENTER_Y + 0.1, BODY_SIZE.d / 2);
-    hips.add(mask, tube);
+    addBox(hips, 0.34, 0.2, 0.18, 0x333333, 0, VISOR_Y - 0.18, FRONT_Z + 0.09);
+    addBox(hips, 0.12, 0.12, 0.1, 0x6b7075, -0.13, VISOR_Y - 0.22, FRONT_Z + 0.2);
+    addBox(hips, 0.12, 0.12, 0.1, 0x6b7075, 0.13, VISOR_Y - 0.22, FRONT_Z + 0.2);
   } else if (hat === 'luva_cabeca') {
-    const glove = boxMesh(0.3, 0.2, 0.3, 0xffcc44);
-    glove.position.set(0, headTopY + 0.1, 0);
-    hips.add(glove);
+    addBox(hips, 0.34, 0.14, 0.3, 0xffcc44, 0, HEAD_TOP_Y + 0.07, 0);
+    for (let i = 0; i < 4; i++) addBox(hips, 0.065, 0.16, 0.08, 0xffcc44, -0.12 + i * 0.08, HEAD_TOP_Y + 0.22, 0);
   } else if (hat === 'coroa') {
-    const crownBase = boxMesh(0.36, 0.1, 0.36, 0xffd700);
-    crownBase.position.set(0, headTopY + 0.05, 0);
-    hips.add(crownBase);
-    for (let i = 0; i < 5; i++) {
-      const spike = boxMesh(0.06, 0.12, 0.06, 0xffd700);
-      const ang = (i / 5) * Math.PI * 2;
-      spike.position.set(Math.cos(ang) * 0.15, headTopY + 0.16, Math.sin(ang) * 0.15);
-      hips.add(spike);
-    }
+    addBox(hips, 0.4, 0.1, 0.3, 0xffd700, 0, HEAD_TOP_Y + 0.05, 0);
+    for (const x of [-0.16, 0, 0.16]) addBox(hips, 0.08, 0.13, 0.08, 0xffd700, x, HEAD_TOP_Y + 0.16, 0);
+    addBox(hips, 0.06, 0.06, 0.02, 0xd7263d, 0, HEAD_TOP_Y + 0.05, 0.16);
   } else if (hat === 'oculos') {
-    const glasses = boxMesh(0.34, 0.08, 0.05, 0x111111);
-    glasses.position.set(0, BODY_CENTER_Y + 0.14, BODY_SIZE.d / 2 + 0.08);
-    hips.add(glasses);
+    addBox(hips, 0.2, 0.14, 0.03, 0x111111, -0.12, VISOR_Y, FRONT_Z + 0.11);
+    addBox(hips, 0.2, 0.14, 0.03, 0x111111, 0.12, VISOR_Y, FRONT_Z + 0.11);
+    addBox(hips, 0.06, 0.03, 0.03, 0x111111, 0, VISOR_Y + 0.03, FRONT_Z + 0.11);
   }
 
   root.userData.rig = { hips, legL, legR, armL, armR, bodyMesh, visorMesh };
-  root.userData.headHeight = headTopY + 0.3;
+  root.userData.headHeight = HEAD_TOP_Y + 0.3;
   root.userData.animT = 0;
   root.userData.deathT = 0;
+  return root;
+}
+
+/**
+ * Corpo para a 1ª pessoa: só o que se veria com os olhos no visor - peito,
+ * cintura, pernas e botas. Não tem cabeça, visor nem mochila (ficariam dentro
+ * da câmara), e os braços são os que seguram a arma (ver weapons.js).
+ * O torso é mais fino e recuado do que as pernas, para não as tapar.
+ */
+export function buildFirstPersonBody(options = {}) {
+  const colorHex = options.colorHex ?? 0x2e86de;
+  const outfit = options.outfit || 'nenhum';
+  const legColor = shade(colorHex, -0.15);
+
+  const root = new THREE.Group();
+  const hips = new THREE.Group();
+  root.add(hips);
+
+  const legL = makeLeg(legColor, -LEG_X, 0.02);
+  const legR = makeLeg(legColor, LEG_X, 0.02);
+  hips.add(legL, legR);
+
+  // Anca + tronco + cinto ficam encostados uns aos outros e às pernas, para
+  // o corpo visto de cima ser uma peça só (sem partes "a flutuar").
+  const pelvis = fabricMesh(0.46, 0.14, 0.24, legColor);
+  pelvis.position.set(0, 0.65, -0.07);
+  hips.add(pelvis);
+  const chest = fabricMesh(0.48, 0.4, 0.24, colorHex);
+  chest.position.set(0, 0.92, -0.08);
+  hips.add(chest);
+  // ombros mais estreitos no topo, para o contorno não ser um bloco liso
+  const collar = fabricMesh(0.36, 0.06, 0.2, shade(colorHex, 0.08));
+  collar.position.set(0, 1.15, -0.08);
+  hips.add(collar);
+  addBox(hips, 0.5, 0.08, 0.27, 0x33363d, 0, 0.72, -0.07); // cinto
+  addBox(hips, 0.1, 0.07, 0.03, 0xf2c94c, 0, 0.72, 0.075); // fivela
+
+  if (outfit === 'avental') addBox(hips, 0.36, 0.36, 0.03, 0xf4f4f4, 0, 0.92, 0.055);
+  else if (outfit === 'gala') addBox(hips, 0.11, 0.38, 0.03, 0xf4f4f4, 0, 0.93, 0.055);
+  else if (outfit === 'colete') addBox(hips, 0.52, 0.3, 0.27, 0x4a5a3a, 0, 0.95, -0.08);
+  else {
+    addBox(hips, 0.025, 0.38, 0.015, 0x20242a, 0, 0.93, 0.045); // fecho
+    addBox(hips, 0.13, 0.09, 0.02, shade(colorHex, -0.3), -0.13, 0.99, 0.048); // bolsos
+    addBox(hips, 0.13, 0.09, 0.02, shade(colorHex, -0.3), 0.13, 0.99, 0.048);
+  }
+
+  root.traverse(o => { if (o.isMesh) o.castShadow = false; });
+  root.userData.rig = { hips, legL, legR, armL: new THREE.Group(), armR: new THREE.Group() };
   return root;
 }
 
@@ -274,7 +343,7 @@ export function poseMelee(rig, progress) {
 export function poseDeath(rig, progress) {
   const p = Math.min(1, progress);
   rig.hips.rotation.x = -1.4 * p;
-  rig.hips.position.y = -0.55 * p;
+  rig.hips.position.y = 0.15 * p;
   rig.legL.rotation.x = 0.2 * p;
   rig.legR.rotation.x = 0.2 * p;
   rig.armL.rotation.x = -0.6 * p;

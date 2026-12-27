@@ -81,7 +81,11 @@ function createGame() {
     },
     onCashChange: cash => {
       const el = document.getElementById('cash-counter');
-      if (el) { el.classList.remove('hidden'); document.getElementById('cash-amount').textContent = cash; }
+      if (el) {
+        // O dinheiro só existe no Solo (no multijogador não há loja).
+        el.classList.toggle('hidden', !isSoloMatch);
+        document.getElementById('cash-amount').textContent = cash;
+      }
       const shopAmount = document.getElementById('shop-cash-amount');
       if (shopAmount) shopAmount.textContent = cash;
       if (shopOpen) renderShopItems();

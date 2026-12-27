@@ -70,7 +70,8 @@ export function initAvatarEditor(onChange) {
   scene.add(new THREE.AmbientLight(0xffffff, 0.9));
   const dl = new THREE.DirectionalLight(0xffffff, 0.6); dl.position.set(2, 4, 3); scene.add(dl);
   const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 20);
-  camera.position.set(0, 1.1, 3.2);
+  camera.position.set(0, 1.2, 3.4);
+  camera.lookAt(0, 1.05, 0);
 
   let current = loadAvatar();
   let group = null;
