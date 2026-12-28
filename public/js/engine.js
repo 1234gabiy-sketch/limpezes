@@ -2,23 +2,28 @@
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { buildMap } from './maps.js';
-import { buildAvatar, buildFirstPersonBody, colorIdToHex, EYE_HEIGHT, poseIdle, poseWalk, poseJump, poseShoot, poseMelee, poseDeath } from './avatar.js';
-import { buildWeaponModel, getWeapon, WEAPON_ORDER, STARTER_WEAPONS, WEAPON_PRICES, AMMO_REFILL_PRICE } from './weapons.js';
+import { buildAvatar, buildFirstPersonBody, setHeldWeapon, suitSleeveMaterial, colorIdToHex, EYE_HEIGHT, poseIdle, poseWalk, poseJump, poseShoot, poseMelee, poseDeath } from './avatar.js';
+import { buildWeaponModel, getWeapon, partDamage, WEAPONS, WEAPON_ORDER, STARTER_WEAPONS, WEAPON_PRICES, AMMO_REFILL_PRICE } from './weapons.js';
+import { rayAABB, raycastAvatar, setHitboxDebug } from './hitbox.js';
 import { createBots } from './bots.js';
 import * as Net from './network.js';
 
 const PLAYER_RADIUS = 0.4;
 const PLAYER_HEIGHT = EYE_HEIGHT;
-// Limites do olhar vertical: para baixo pára nos ~63°, o suficiente para ver o
-// corpo e o chão sem a câmara "entrar" no peito. Para cima é quase livre.
 // Tamanho/posição de cada arma no ecrã em 1ª pessoa (posição, rotação, escala).
 const VIEWMODEL_POSES = {
   spray_limpa_vidros:     { pos: [0.23, -0.22, -0.52], rot: [0, 0.06, 0], scale: 0.72 },
   ak_perfume:             { pos: [0.22, -0.22, -0.52], rot: [0, 0.06, 0], scale: 0.72 },
   cacadeira_desentupidor: { pos: [0.22, -0.22, -0.52], rot: [0, 0.06, 0], scale: 0.72 },
   granada_lixivia:        { pos: [0.27, -0.25, -0.56], rot: [0, -0.2, 0], scale: 0.65 },
-  martelo_esfregona:      { pos: [0.34, -0.28, -0.62], rot: [-0.45, 0, -0.28], scale: 0.52 }
+  martelo_esfregona:      { pos: [0.34, -0.28, -0.62], rot: [-0.45, 0, -0.28], scale: 0.52 },
+  aspirador_turbo:        { pos: [0.24, -0.23, -0.55], rot: [0.04, 0.42, 0], scale: 0.72 },
+  sniper_cotonete:        { pos: [0.21, -0.22, -0.5], rot: [0, 0.05, 0], scale: 0.7 },
+  bazuca_rolo:            { pos: [0.28, -0.25, -0.62], rot: [0.02, 0.34, 0], scale: 0.7 },
+  vassoura_katana:        { pos: [0.33, -0.24, -0.62], rot: [-0.45, 0, -0.3], scale: 0.54 }
 };
+// Limites do olhar vertical: para baixo pára nos ~63°, o suficiente para ver o
+// corpo e o chão sem a câmara "entrar" no peito. Para cima é quase livre.
 const PITCH_DOWN = -1.1;
 const PITCH_UP = Math.PI / 2 - 0.05;
 const clampPitch = x => Math.max(PITCH_DOWN, Math.min(PITCH_UP, x));
@@ -49,7 +54,11 @@ export class Game {
     this.controls.minPolarAngle = Math.PI / 2 - PITCH_UP;
     this.controls.maxPolarAngle = Math.PI / 2 - PITCH_DOWN;
     this.controls.addEventListener('lock', () => this.hooks.onPointerLock && this.hooks.onPointerLock(true));
-    this.controls.addEventListener('unlock', () => this.hooks.onPointerLock && this.hooks.onPointerLock(false));
+    this.controls.addEventListener('unlock', () => {
+      this.mouseHeld = false;
+      this.setZoom(false);
+      this.hooks.onPointerLock && this.hooks.onPointerLock(false);
+    });
 
     this.yawObject = this.controls.getObject();
     this.scene.add(this.yawObject);
@@ -104,6 +113,10 @@ export class Game {
     this.landBobUntil = 0;
 
     this.grenades = [];
+    this.rockets = [];
+    this.effects = [];
+    this.mouseHeld = false; // botão esquerdo premido (armas automáticas)
+    this.zoomed = false;    // mira telescópica
     this.running = false;
     this.paused = false;
 
@@ -112,12 +125,16 @@ export class Game {
       onKeyDown: e => this.onKey(e, true),
       onKeyUp: e => this.onKey(e, false),
       onMouseDown: e => this.onMouseDown(e),
+      onMouseUp: e => this.onMouseUp(e),
+      onContextMenu: e => e.preventDefault(),
       onWheel: e => this.onWheel(e),
       onResize: () => this.resize()
     };
     window.addEventListener('keydown', this._bound.onKeyDown);
     window.addEventListener('keyup', this._bound.onKeyUp);
     canvas.addEventListener('mousedown', this._bound.onMouseDown);
+    window.addEventListener('mouseup', this._bound.onMouseUp);
+    canvas.addEventListener('contextmenu', this._bound.onContextMenu);
     canvas.addEventListener('wheel', this._bound.onWheel, { passive: true });
     window.addEventListener('resize', this._bound.onResize);
 
@@ -130,10 +147,36 @@ export class Game {
 
   applySettings(settings) {
     this.settings = { ...this.settings, ...settings };
-    this.camera.fov = this.settings.fov;
-    this.camera.updateProjectionMatrix();
+    this.applyFov();
     const q = this.settings.quality;
     this.renderer.setPixelRatio(q === 'alta' ? Math.min(2, window.devicePixelRatio || 1) : q === 'media' ? 1 : 0.75);
+    this.refreshHitboxDebug();
+  }
+
+  // FOV e sensibilidade do rato, contando com o zoom da mira telescópica.
+  applyFov() {
+    const def = getWeapon(this.currentWeaponKey);
+    this.camera.fov = this.zoomed ? def.zoomFov : this.settings.fov;
+    this.camera.updateProjectionMatrix();
+    this.controls.pointerSpeed = ((this.settings.sens || 50) / 50) * (this.zoomed ? 0.35 : 1);
+  }
+
+  setZoom(on) {
+    const def = getWeapon(this.currentWeaponKey);
+    const state = this.weapons && this.weapons[this.currentWeaponKey];
+    const zoom = !!(on && def.zoomFov && this.alive && !this.paused && state && !state.reloading);
+    if (zoom === this.zoomed) return;
+    this.zoomed = zoom;
+    this.applyFov();
+    this.hooks.onZoomChange && this.hooks.onZoomChange(zoom);
+  }
+
+  toggleZoom() { this.setZoom(!this.zoomed); }
+
+  refreshHitboxDebug() {
+    const on = !!this.settings.hitboxes;
+    this.bots.forEach(b => setHitboxDebug(b.mesh, on));
+    this.remotePlayers.forEach(rp => setHitboxDebug(rp.group, on));
   }
 
   resize() {
@@ -144,8 +187,10 @@ export class Game {
     this.camera.updateProjectionMatrix();
   }
 
-  lockPointer() { this.controls.lock(); }
-  unlockPointer() { this.controls.unlock(); }
+  // O iPhone não tem Pointer Lock: sem estas guardas, abrir a loja ou acabar
+  // uma partida rebentava a meio.
+  lockPointer() { if (this.canvas.requestPointerLock) this.controls.lock(); }
+  unlockPointer() { if (document.exitPointerLock) this.controls.unlock(); }
 
   // --------- Entrada tátil (mobile): joystick e olhar por arrasto ---------
   setTouchMove(x, y) {
@@ -154,7 +199,7 @@ export class Game {
   }
 
   addLookDelta(dx, dy) {
-    const sens = (this.settings.sens || 50) / 50;
+    const sens = ((this.settings.sens || 50) / 50) * (this.zoomed ? 0.35 : 1);
     this.camera.rotation.y -= dx * 0.0032 * sens;
     this.camera.rotation.x = clampPitch(this.camera.rotation.x - dy * 0.0032 * sens);
   }
@@ -178,6 +223,9 @@ export class Game {
     // loja com o dinheiro ganho a matar. No multijogador não há loja, por
     // isso continuam todas desbloqueadas como sempre (sem mudar o MP).
     this.cash = 50;
+    this.resetWeapons();
+    this.setZoom(false);
+    this.mouseHeld = false;
     this.unlockedWeapons = isSolo ? new Set(STARTER_WEAPONS) : new Set(WEAPON_ORDER);
     this.hooks.onCashChange && this.hooks.onCashChange(this.cash);
 
@@ -191,6 +239,7 @@ export class Game {
 
     if (isSolo) {
       this.bots = createBots(this.scene, mapInfo, botCount || 5);
+      this.refreshHitboxDebug();
     } else {
       this.remotePlayers.clear();
       (roomPlayers || []).forEach(p => {
@@ -205,6 +254,7 @@ export class Game {
     }
 
     this.setWeapon(this.isBoss ? 'cacadeira_desentupidor' : 'spray_limpa_vidros');
+    this.hooks.onHealthChange && this.hooks.onHealthChange(this.health, this.isBoss);
     this.rebuildSelfBody();
     this.buildMinimapBackground();
     this.running = true;
@@ -213,7 +263,18 @@ export class Game {
     this.renderer.setAnimationLoop(this.animate);
   }
 
+  resetWeapons() {
+    WEAPON_ORDER.forEach(key => {
+      const def = getWeapon(key);
+      this.weapons[key] = { ammo: def.ammo, reserve: def.reserve, reloading: false };
+    });
+    this.lastShotAt = 0;
+    this.viewReloadUntil = 0;
+  }
+
   stopMatch() {
+    this.setZoom(false);
+    this.mouseHeld = false;
     this.running = false;
     this.renderer.setAnimationLoop(null);
     this.clearScene();
@@ -229,21 +290,25 @@ export class Game {
     this.bots = [];
     this.grenades.forEach(g => this.scene.remove(g.mesh));
     this.grenades = [];
+    this.rockets = [];
+    this.effects = [];
     this.tracers = [];
   }
 
   // ---------------------------------------------------------------------
   addRemotePlayer(p) {
     const colorHex = colorIdToHex((p.avatar && p.avatar.color) || 'azul');
+    const avatar = p.avatar || {};
     const group = buildAvatar({
-      colorHex,
-      outfit: (p.avatar && p.avatar.outfit) || 'nenhum',
-      hat: (p.avatar && p.avatar.hat) || 'nenhum'
+      colorHex, pattern: avatar.pattern, outfit: avatar.outfit, hat: avatar.hat, back: avatar.back
     });
     if (p.isBoss) group.scale.set(1.8, 1.8, 1.8);
+    const skin = avatar.weaponSkin || 'padrao';
+    setHeldWeapon(group, WEAPONS[p.weapon] ? p.weapon : 'spray_limpa_vidros', skin);
+    setHitboxDebug(group, !!this.settings.hitboxes);
     this.scene.add(group);
     this.remotePlayers.set(p.id, {
-      group, rig: group.userData.rig, name: p.name, team: p.team, health: p.health ?? 100, alive: p.alive !== false,
+      group, skin, rig: group.userData.rig, name: p.name, team: p.team, health: p.health ?? 100, alive: p.alive !== false,
       targetPos: group.position.clone(), targetRotY: 0, isBoss: !!p.isBoss, weapon: p.weapon,
       walkT: Math.random() * 10, shootAnimUntil: 0, deathAnimStart: 0, lastPos: group.position.clone()
     });
@@ -260,6 +325,7 @@ export class Game {
     rp.targetPos = new THREE.Vector3(data.pos.x, 0, data.pos.z);
     rp.targetRotY = data.rot.y + Math.PI;
     rp.weapon = data.weapon;
+    if (WEAPONS[data.weapon]) setHeldWeapon(rp.group, data.weapon, rp.skin);
   }
 
   // Chamado quando chega um evento 'shot:fired' de outro jogador: dispara a
@@ -275,9 +341,8 @@ export class Game {
       rp.shootAnimUntil = performance.now() + SHOOT_ANIM_MS;
       rp.shootAnimIsMelee = false;
     }
-    if (def.type !== 'melee' && def.type !== 'grenade') {
-      const origin = rp.group.position.clone();
-      origin.y += 1.3;
+    if (def.type === 'hitscan' || def.type === 'spread') {
+      const origin = this.avatarMuzzle(rp.group);
       const dir = new THREE.Vector3(Math.sin(rp.group.rotation.y), 0, Math.cos(rp.group.rotation.y));
       const maxDist = def.range || 20;
       const wallDist = this.raycastWalls(origin, dir, maxDist);
@@ -313,10 +378,14 @@ export class Game {
       this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(`🔒 Precisas de comprar "${def.name}" na loja!`);
       return;
     }
+    this.setZoom(false);
+    if (key !== this.currentWeaponKey) this.viewReloadUntil = 0;
     this.currentWeaponKey = key;
     this.viewmodelGroup.clear();
     const skin = (this.myAvatarOptions && this.myAvatarOptions.weaponSkin) || 'padrao';
-    const sleeve = colorIdToHex((this.myAvatarOptions && this.myAvatarOptions.color) || 'azul');
+    const sleeve = suitSleeveMaterial(
+      colorIdToHex((this.myAvatarOptions && this.myAvatarOptions.color) || 'azul'),
+      this.myAvatarOptions && this.myAvatarOptions.pattern);
     const model = buildWeaponModel(key, skin, sleeve);
     // Um pouco mais centrada/perto do que antes, para a arma (e o recuo ao
     // disparar) ficarem bem visíveis em vez de escondidos no canto do ecrã.
@@ -356,14 +425,19 @@ export class Game {
       name: def.name,
       ammo: w.ammo === Infinity ? '∞' : w.ammo,
       reserve: w.reserve === Infinity ? '∞' : w.reserve,
-      reloading: w.reloading
+      reloading: w.reloading,
+      zoomable: !!def.zoomFov
     };
   }
 
+  // Passa à arma seguinte/anterior, saltando as que ainda não compraste.
   cycleWeapon(dir) {
+    const n = WEAPON_ORDER.length;
     const idx = WEAPON_ORDER.indexOf(this.currentWeaponKey);
-    const next = (idx + dir + WEAPON_ORDER.length) % WEAPON_ORDER.length;
-    this.setWeapon(WEAPON_ORDER[next]);
+    for (let i = 1; i < n; i++) {
+      const key = WEAPON_ORDER[((idx + dir * i) % n + n) % n];
+      if (!this.isSolo || this.unlockedWeapons.has(key)) { this.setWeapon(key); return; }
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -382,10 +456,11 @@ export class Game {
   // Devolve a lista de armas à venda com preço, se já está comprada, e se dá
   // para comprar agora (dinheiro suficiente) - usado para desenhar a loja.
   getShopOfferings() {
-    return WEAPON_ORDER.filter(key => WEAPON_PRICES[key] != null).map(key => {
+    // A .38 é grátis, mas aparece para se poder recarregar.
+    return WEAPON_ORDER.filter(key => WEAPON_PRICES[key] != null || key === 'spray_limpa_vidros').map(key => {
       const def = getWeapon(key);
       const owned = this.unlockedWeapons.has(key);
-      const price = WEAPON_PRICES[key];
+      const price = WEAPON_PRICES[key] || 0;
       return { key, name: def.name, price, owned, canAfford: this.cash >= price };
     });
   }
@@ -451,12 +526,13 @@ export class Game {
     // Com um menu aberto (pausa ou loja) os atalhos de jogo ficam desligados,
     // para não trocar de arma ou recarregar "por baixo" do ecrã de loja.
     if (this.paused) return;
-    if (e.code >= 'Digit1' && e.code <= 'Digit5') {
+    if (/^Digit[1-9]$/.test(e.code)) {
       const i = parseInt(e.code.replace('Digit', ''), 10) - 1;
       if (WEAPON_ORDER[i]) this.setWeapon(WEAPON_ORDER[i]);
     }
     if (e.code === 'KeyR') this.reload();
     if (e.code === 'KeyG') this.setWeapon('granada_lixivia');
+    if (e.code === 'KeyH') { this.settings.hitboxes = !this.settings.hitboxes; this.refreshHitboxDebug(); }
     if (e.code === 'Tab') { e.preventDefault(); this.hooks.onScoreboardToggle && this.hooks.onScoreboardToggle(true); }
   }
 
@@ -464,7 +540,13 @@ export class Game {
 
   onMouseDown(e) {
     if (!this.controls.isLocked) return;
-    if (e.button === 0) this.fire();
+    if (e.button === 0) { this.mouseHeld = true; this.fire(); }
+    if (e.button === 2) this.setZoom(true);
+  }
+
+  onMouseUp(e) {
+    if (e.button === 0) this.mouseHeld = false;
+    if (e.button === 2) this.setZoom(false);
   }
 
   // ---------------------------------------------------------------------
@@ -484,12 +566,18 @@ export class Game {
       this.throwGrenade(def);
     } else if (def.type === 'melee') {
       this.meleeAttack(def);
-    } else if (def.type === 'spread') {
+    } else if (def.type === 'rocket') {
       w.ammo--;
-      for (let i = 0; i < def.pellets; i++) this.hitscan(def, def.spread);
+      this.fireRocket(def);
     } else {
       w.ammo--;
-      this.hitscan(def, def.spread);
+      // A caçadeira lança vários chumbos; o indicador de acerto soma-os todos.
+      const hits = [];
+      for (let i = 0; i < (def.pellets || 1); i++) {
+        const hit = this.hitscan(def, def.spread);
+        if (hit) hits.push(hit);
+      }
+      this.reportHits(hits);
     }
     this.hooks.onWeaponChange && this.hooks.onWeaponChange(this.weaponHudState());
     this.hooks.onMuzzleFlash && this.hooks.onMuzzleFlash();
@@ -499,6 +587,7 @@ export class Game {
     this.viewRecoilUntil = performance.now() + (this.viewRecoilIsMelee ? MELEE_ANIM_MS : SHOOT_ANIM_MS);
 
     Net.send('shot:fired', { weapon: this.currentWeaponKey });
+    if (def.type === 'rocket' && w.ammo <= 0) this.reload(); // a bazuca recarrega sozinha
   }
 
   reload() {
@@ -506,6 +595,7 @@ export class Game {
     const w = this.weapons[this.currentWeaponKey];
     if (def.type === 'melee' || def.type === 'grenade') return;
     if (w.reloading || w.ammo >= def.ammo || w.reserve <= 0) return;
+    this.setZoom(false);
     w.reloading = true;
     this.viewReloadMs = def.reloadMs;
     this.viewReloadUntil = performance.now() + def.reloadMs;
@@ -531,63 +621,84 @@ export class Game {
     return dir;
   }
 
+  // Inimigos vivos que se podem acertar (bots no Solo, jogadores no multi).
+  combatTargets() {
+    if (this.isSolo) {
+      return this.bots.filter(b => b.alive).map(b => ({ id: b.id, group: b.mesh, bot: b, team: 'ffa' }));
+    }
+    const list = [];
+    this.remotePlayers.forEach((rp, id) => { if (rp.alive) list.push({ id, group: rp.group, team: rp.team }); });
+    return list;
+  }
+
+  // O alvo (e a parte do corpo) mais próximo que o raio atravessa.
+  raycastTargets(origin, dir, maxDist) {
+    let best = null;
+    for (const target of this.combatTargets()) {
+      const hit = raycastAvatar(target.group, origin, dir, maxDist);
+      if (hit && (!best || hit.dist < best.dist)) best = { target, part: hit.part, dist: hit.dist };
+    }
+    return best;
+  }
+
+  // Aplica dano a um alvo. Devolve o que mostrar no indicador de acerto.
+  dealDamage(target, amount, weaponKey, head, killText) {
+    if (this.myTeam !== 'ffa' && this.myTeam === target.team) return null; // sem fogo amigo
+    let kill = false;
+    if (this.isSolo) {
+      target.bot.takeDamage(amount, bot => {
+        kill = true;
+        this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(killText(bot.name) + (head ? ' 🎯 na cabeça' : ''));
+        this.registerLocalKill();
+      });
+    } else {
+      Net.send('player:hit', { targetId: target.id, damage: Math.round(amount), weapon: weaponKey, headshot: head });
+    }
+    return { damage: Math.round(amount), head, kill };
+  }
+
+  reportHits(hits) {
+    if (!hits.length || !this.hooks.onHit) return;
+    this.hooks.onHit({
+      damage: hits.reduce((total, h) => total + h.damage, 0),
+      head: hits.some(h => h.head),
+      kill: hits.some(h => h.kill)
+    });
+  }
+
   hitscan(def, spread) {
     const origin = this.camera.getWorldPosition(new THREE.Vector3());
     const dir = this.getAimDirection(spread);
-    
-    let closest = null;
-    let closestDist = Infinity;
 
-    const checkTargets = (list) => {
-      list.forEach(t => {
-        if (!t.alive) return;
-        const s = t.scale || 1;
-        const min = new THREE.Vector3(t.position.x - 0.42 * s, t.position.y, t.position.z - 0.42 * s);
-        const max = new THREE.Vector3(t.position.x + 0.42 * s, t.position.y + 2.0 * s, t.position.z + 0.42 * s);
-        const hitDist = rayAABB(origin, dir, min, max);
-        if (hitDist !== null && hitDist < closestDist && hitDist <= def.range) {
-          closestDist = hitDist; closest = t;
-        }
-      });
-    };
-
-    if (this.isSolo) {
-      checkTargets(this.bots);
-    } else {
-      const list = [];
-      this.remotePlayers.forEach((rp, id) => list.push({ id, alive: rp.alive, position: rp.group.position, team: rp.team, scale: rp.group.scale.x }));
-      checkTargets(list);
-    }
-
-    // bloqueio por paredes (impede tiro atravessar paredes até ao alvo)
+    let hit = this.raycastTargets(origin, dir, def.range);
+    // bloqueio por paredes (impede o tiro de atravessar paredes até ao alvo)
     const wallHitDist = this.raycastWalls(origin, dir, def.range);
-    if (closest) {
-      if (wallHitDist !== null && wallHitDist < closestDist - 0.3) closest = null;
-    }
+    if (hit && wallHitDist !== null && wallHitDist < hit.dist) hit = null;
 
     // Rasto de bala visível: até ao alvo atingido, até à parede, ou ao alcance máximo.
     // A deteção de acerto usa sempre o raio a partir da câmara (mira precisa
     // e centrada), mas o traço desenhado nasce no cano da arma (muzzle) e
     // converge para o mesmo ponto de impacto - assim a bala parece sair da
     // arma e não "de cima" (da cabeça/câmara).
-    const tracerDist = closest ? closestDist : (wallHitDist !== null ? wallHitDist : def.range);
+    const tracerDist = hit ? hit.dist : (wallHitDist !== null ? wallHitDist : def.range);
     const aimEnd = origin.clone().addScaledVector(dir, tracerDist);
     const muzzlePos = this.getMuzzleWorldPosition();
     const toEnd = aimEnd.clone().sub(muzzlePos);
     const tracerLen = Math.max(0.05, toEnd.length());
     this.spawnBulletTracer(muzzlePos, toEnd.normalize(), tracerLen);
 
-    if (closest) {
-      if (this.isSolo) {
-        closest.takeDamage(def.damage, (bot) => {
-          this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(`Tu desinfetaste ${bot.name}`);
-          this.registerLocalKill();
-        });
-      } else {
-        if (this.myTeam !== 'ffa' && this.myTeam === closest.team) return; // sem fogo amigo
-        Net.send('player:hit', { targetId: closest.id, damage: def.damage, weapon: def.key });
-      }
-    }
+    if (!hit) return null;
+    return this.dealDamage(hit.target, partDamage(def, hit.part), def.key, hit.part === 'head',
+      name => `Tu desinfetaste ${name}`);
+  }
+
+  // Cano da arma na mão de um boneco (bot ou outro jogador).
+  avatarMuzzle(avatar) {
+    const held = avatar.userData.rig.held;
+    const muzzle = held && held.getObjectByName('muzzle');
+    if (muzzle) return muzzle.getWorldPosition(new THREE.Vector3());
+    const pos = avatar.position.clone(); pos.y += 1.3;
+    return pos;
   }
 
   // Cria um pequeno traço luminoso que percorre rapidamente a trajetória do tiro,
@@ -638,22 +749,13 @@ export class Game {
       const flatDir = dir.clone(); flatDir.y = 0; flatDir.normalize();
       return flatDir.dot(to) > 0.5;
     };
-    if (this.isSolo) {
-      this.bots.forEach(b => {
-        if (b.alive && check(b.position)) {
-          b.takeDamage(def.damage, (bot) => {
-            this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(`Tu esfregaste ${bot.name} até ao osso`);
-            this.registerLocalKill();
-          });
-        }
-      });
-    } else {
-      this.remotePlayers.forEach((rp, id) => {
-        if (rp.alive && check(rp.group.position) && !(this.myTeam !== 'ffa' && this.myTeam === rp.team)) {
-          Net.send('player:hit', { targetId: id, damage: def.damage, weapon: def.key });
-        }
-      });
+    const hits = [];
+    for (const target of this.combatTargets()) {
+      if (!check(target.group.position)) continue;
+      const hit = this.dealDamage(target, def.damage, def.key, false, name => `Tu esfregaste ${name} até ao osso`);
+      if (hit) hits.push(hit);
     }
+    this.reportHits(hits);
   }
 
   throwGrenade(def) {
@@ -670,6 +772,11 @@ export class Game {
   }
 
   spawnRemoteGrenade(data) {
+    if (data.type === 'rocket') {
+      this.spawnRocket(new THREE.Vector3(data.pos.x, data.pos.y, data.pos.z),
+        new THREE.Vector3(data.dir.x, data.dir.y, data.dir.z), getWeapon('bazuca_rolo'), true);
+      return;
+    }
     const def = getWeapon('granada_lixivia');
     const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.16, 0), new THREE.MeshLambertMaterial({ color: 0xffffff }));
     mesh.position.set(data.pos.x, data.pos.y, data.pos.z);
@@ -681,42 +788,173 @@ export class Game {
   explodeGrenade(g) {
     g.exploded = true;
     this.scene.remove(g.mesh);
-    const flash = new THREE.PointLight(0xffffff, 3, 10);
-    flash.position.copy(g.mesh.position);
-    this.scene.add(flash);
-    setTimeout(() => this.scene.remove(flash), 150);
-
     const center = g.mesh.position;
-    const myDist = this.yawObject.position.distanceTo(center);
-    if (myDist < g.def.radius && this.alive && !g.remote) {
+    this.spawnBlast(center, g.def.radius, 0xd8f5ff);
+    if (g.remote) return;
+
+    if (this.alive && this.yawObject.position.distanceTo(center) < g.def.radius) {
       this.hooks.onWhiteout && this.hooks.onWhiteout(true);
       setTimeout(() => this.hooks.onWhiteout && this.hooks.onWhiteout(false), 1200);
     }
-
-    if (!g.remote) {
-      if (this.isSolo) {
-        this.bots.forEach(b => {
-          if (!b.alive) return;
-          const d = b.position.distanceTo(center);
-          if (d < g.def.radius) {
-            const dmg = g.def.damage * (1 - d / g.def.radius);
-            b.takeDamage(dmg, (bot) => {
-              this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(`Nuvem tóxica eliminou ${bot.name}`);
-              this.registerLocalKill();
-            });
-          }
-        });
-      } else {
-        this.remotePlayers.forEach((rp, id) => {
-          if (!rp.alive) return;
-          const d = rp.group.position.distanceTo(center);
-          if (d < g.def.radius && !(this.myTeam !== 'ffa' && this.myTeam === rp.team)) {
-            const dmg = Math.round(g.def.damage * (1 - d / g.def.radius));
-            Net.send('player:hit', { targetId: id, damage: dmg, weapon: 'granada_lixivia' });
-          }
-        });
-      }
+    const hits = [];
+    for (const target of this.combatTargets()) {
+      const d = target.group.position.distanceTo(center);
+      if (d >= g.def.radius) continue;
+      const hit = this.dealDamage(target, g.def.damage * (1 - d / g.def.radius), 'granada_lixivia', false,
+        name => `Nuvem tóxica eliminou ${name}`);
+      if (hit) hits.push(hit);
     }
+    this.reportHits(hits);
+  }
+
+  // ------------------------- Bazuca Rolo -------------------------
+  buildRocketMesh() {
+    const group = new THREE.Group();
+    const paper = new THREE.MeshLambertMaterial({ color: 0xfdfdfd, emissive: 0x555555 });
+    const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.18, 8), paper);
+    const core = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.19, 6), new THREE.MeshLambertMaterial({ color: 0xb89b72 }));
+    roll.rotation.x = core.rotation.x = Math.PI / 2;
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.012, 0.5), paper); // folha a esvoaçar
+    tail.position.set(0, 0.12, -0.3);
+    group.add(roll, core, tail);
+    return group;
+  }
+
+  spawnRocket(pos, dir, def, remote) {
+    const mesh = this.buildRocketMesh();
+    mesh.position.copy(pos);
+    mesh.lookAt(pos.clone().add(dir));
+    this.scene.add(mesh);
+    const rocket = { mesh, dir: dir.clone().normalize(), def, remote, born: performance.now() };
+    this.rockets.push(rocket);
+    return rocket;
+  }
+
+  fireRocket(def) {
+    const origin = this.camera.getWorldPosition(new THREE.Vector3());
+    const dir = this.getAimDirection();
+    // Descobre o que está por baixo da mira, para o rolo ir mesmo para lá.
+    let aimDist = def.range;
+    const wall = this.raycastWalls(origin, dir, def.range);
+    if (wall !== null) aimDist = wall;
+    if (dir.y < 0) aimDist = Math.min(aimDist, (origin.y - 0.05) / -dir.y);
+    const under = this.raycastTargets(origin, dir, aimDist);
+    if (under) aimDist = under.dist;
+
+    const muzzle = this.getMuzzleWorldPosition();
+    const flight = origin.clone().addScaledVector(dir, aimDist).sub(muzzle).normalize();
+    Net.send('grenade:thrown', { type: 'rocket', pos: { x: muzzle.x, y: muzzle.y, z: muzzle.z }, dir: { x: flight.x, y: flight.y, z: flight.z } });
+
+    if (aimDist < 1.5) { // encostado a alguma coisa: rebenta logo ali
+      const mesh = this.buildRocketMesh();
+      mesh.position.copy(origin).addScaledVector(dir, Math.max(0, aimDist - 0.1));
+      this.explodeRocket({ mesh, dir, def, remote: false }, under && under.target);
+      return;
+    }
+    this.spawnRocket(muzzle, flight, def, false);
+  }
+
+  updateRockets(dt) {
+    for (const r of this.rockets.slice()) {
+      const pos = r.mesh.position;
+      const step = r.def.speed * dt;
+      let hitDist = this.raycastWalls(pos, r.dir, step);
+      let direct = null;
+      if (r.dir.y < 0) { // chão
+        const t = (pos.y - 0.05) / -r.dir.y;
+        if (t >= 0 && t < step && (hitDist === null || t < hitDist)) hitDist = t;
+      }
+      if (!r.remote) {
+        const under = this.raycastTargets(pos, r.dir, step);
+        if (under && (hitDist === null || under.dist < hitDist)) { hitDist = under.dist; direct = under.target; }
+      } else if (hitDist === null && pos.distanceTo(this.yawObject.position) < 0.7) {
+        hitDist = 0;
+      }
+      const lost = performance.now() - r.born > 3000 ||
+        Math.abs(pos.x) > this.bounds + 8 || Math.abs(pos.z) > this.bounds + 8 || pos.y > 40;
+
+      if (hitDist !== null || lost) {
+        if (hitDist !== null) pos.addScaledVector(r.dir, Math.max(0, hitDist - 0.05));
+        this.scene.remove(r.mesh);
+        this.rockets = this.rockets.filter(x => x !== r);
+        this.explodeRocket(r, direct);
+        continue;
+      }
+      pos.addScaledVector(r.dir, step);
+      r.mesh.rotateZ(dt * 10);
+    }
+  }
+
+  explodeRocket(r, direct) {
+    const center = r.mesh.position.clone();
+    this.spawnBlast(center, r.def.radius, 0xffffff);
+    if (r.remote) return; // o dano é calculado por quem disparou
+    const hits = [];
+    for (const target of this.combatTargets()) {
+      let damage = 0;
+      if (direct && target.id === direct.id) {
+        damage = r.def.damage;
+      } else {
+        const chest = target.group.position.clone(); chest.y += target.group.scale.y;
+        const to = chest.sub(center);
+        const d = to.length();
+        if (d < r.def.radius) {
+          const from = center.clone().addScaledVector(r.dir, -0.15);
+          // As paredes protegem da explosão.
+          if (this.raycastWalls(from, to.normalize(), d) === null) damage = r.def.damage * (1 - d / r.def.radius);
+        }
+      }
+      if (damage < 1) continue;
+      const hit = this.dealDamage(target, damage, r.def.key, false, name => `Enrolaste ${name} em papel higiénico 🧻`);
+      if (hit) hits.push(hit);
+    }
+    this.reportHits(hits);
+  }
+
+  // Explosão visual: bolha que cresce + pedacinhos de papel/espuma.
+  spawnBlast(center, radius, color) {
+    const bubble = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.6, depthWrite: false })
+    );
+    bubble.position.copy(center);
+    bubble.scale.setScalar(0.2);
+    this.scene.add(bubble);
+    const bits = [];
+    for (let i = 0; i < 14; i++) {
+      const bit = new THREE.Mesh(
+        new THREE.BoxGeometry(0.11, 0.02, 0.15),
+        new THREE.MeshBasicMaterial({ color: i % 3 ? 0xffffff : 0x8fdcf5 })
+      );
+      bit.position.copy(center);
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 2 + Math.random() * 4;
+      bit.userData.vel = new THREE.Vector3(Math.cos(angle) * speed, 2 + Math.random() * 4, Math.sin(angle) * speed);
+      this.scene.add(bit);
+      bits.push(bit);
+    }
+    this.effects.push({ bubble, bits, radius, born: performance.now() });
+  }
+
+  updateEffects(dt) {
+    const now = performance.now();
+    this.effects = this.effects.filter(fx => {
+      const p = (now - fx.born) / 500;
+      if (p >= 1) {
+        for (const mesh of [fx.bubble, ...fx.bits]) {
+          this.scene.remove(mesh); mesh.geometry.dispose(); mesh.material.dispose();
+        }
+        return false;
+      }
+      fx.bubble.scale.setScalar(0.2 + fx.radius * 0.6 * Math.sqrt(p));
+      fx.bubble.material.opacity = 0.6 * (1 - p);
+      for (const bit of fx.bits) {
+        bit.userData.vel.y -= GRAVITY * 0.5 * dt;
+        bit.position.addScaledVector(bit.userData.vel, dt);
+        bit.rotation.x += dt * 9; bit.rotation.z += dt * 7;
+      }
+      return true;
+    });
   }
 
   // ---------------------------------------------------------------------
@@ -735,6 +973,10 @@ export class Game {
     this.yawObject.position.set(spawn.x, PLAYER_HEIGHT, spawn.z);
     this.health = this.isBoss ? 500 : 100;
     this.alive = true;
+    if (!this.isSolo) { // no multijogador voltas com as munições cheias
+      this.resetWeapons();
+      this.setWeapon(this.currentWeaponKey);
+    }
     this.hooks.onHealthChange && this.hooks.onHealthChange(this.health, this.isBoss);
   }
 
@@ -742,12 +984,16 @@ export class Game {
   animate() {
     if (!this.running) return;
     const dt = Math.min(0.05, this.clock.getDelta());
+    if (this.zoomed && (this.paused || !this.alive)) this.setZoom(false);
     if (!this.paused) {
+      if (this.mouseHeld && getWeapon(this.currentWeaponKey).auto) this.fire();
       this.updateMovement(dt);
       this.updateLocalDeathFall(dt);
       this.updateViewmodel(dt);
       this.updateSelfBody(dt);
       this.updateGrenades(dt);
+      this.updateRockets(dt);
+      this.updateEffects(dt);
       this.updateTracers();
       this.updateRemoteInterpolation(dt);
       this.updateShopProximity();
@@ -818,7 +1064,8 @@ export class Game {
     if (this.selfBody) this.scene.remove(this.selfBody);
     const colorHex = colorIdToHex((this.myAvatarOptions && this.myAvatarOptions.color) || 'azul');
     const outfit = (this.myAvatarOptions && this.myAvatarOptions.outfit) || 'nenhum';
-    this.selfBody = buildFirstPersonBody({ colorHex, outfit });
+    const pattern = this.myAvatarOptions && this.myAvatarOptions.pattern;
+    this.selfBody = buildFirstPersonBody({ colorHex, outfit, pattern });
     if (this.isBoss) this.selfBody.scale.set(1.15, 1, 1.15);
     this.selfWalkT = 0;
     this.scene.add(this.selfBody);
@@ -857,7 +1104,7 @@ export class Game {
   updateViewmodel(dt) {
     const group = this.viewmodelGroup;
     if (!this.alive) { group.visible = false; return; }
-    group.visible = true;
+    group.visible = !this.zoomed; // com a mira telescópica só se vê a mira
     const now = performance.now();
 
     const moving = this.onGround && (this.keys['KeyW'] || this.keys['KeyA'] || this.keys['KeyS'] || this.keys['KeyD']);
@@ -992,24 +1239,31 @@ export class Game {
       targets.push({ id: b.id, position: b.position, alive: b.alive, isPlayer: false, ref: b });
     });
 
+    const botWeapon = getWeapon('spray_limpa_vidros');
     this.bots.forEach(b => {
-      b.update(dt, targets, this.walls, (attacker, target, hit, dmg) => {
-        const origin = attacker.position.clone(); origin.y += 1.3;
-        const aim = new THREE.Vector3().subVectors(target.position, attacker.position);
+      b.update(dt, targets, this.walls, (attacker, target, hit, part) => {
+        const origin = this.avatarMuzzle(attacker.mesh);
+        // O traço aponta à cabeça ou ao peito do alvo (o jogador está à
+        // altura dos olhos, os bots têm a posição nos pés).
+        const aimPoint = target.position.clone();
+        aimPoint.y += (target.isPlayer ? -PLAYER_HEIGHT : 0) + (hit && part === 'head' ? 1.65 : 1.05);
+        const aim = aimPoint.sub(origin);
         const fullDist = aim.length();
-        aim.y = 0; aim.normalize();
+        aim.normalize();
         // Corta o traço de bala na primeira parede no caminho, para nunca se
         // ver uma bala a atravessar visualmente uma parede ou prop.
         const wallDist = this.raycastWalls(origin, aim, fullDist);
         const dist = (wallDist !== null && wallDist < fullDist) ? wallDist : fullDist;
         this.spawnBulletTracer(origin, aim, dist);
         if (!hit) return;
+        const damage = partDamage(botWeapon, part);
         if (target.isPlayer) {
-          if (this.alive) this.takeDamage(dmg);
+          if (this.alive) this.takeDamage(damage);
         } else if (target.ref && target.ref.alive) {
-          target.ref.takeDamage(dmg, victim => {
+          target.ref.takeDamage(damage, victim => {
             attacker.kills++;
-            this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(`${attacker.name} desinfetou ${victim.name}`);
+            this.hooks.onKillFeedLine && this.hooks.onKillFeedLine(
+              `${attacker.name} desinfetou ${victim.name}${part === 'head' ? ' 🎯' : ''}`);
           });
         }
       });
@@ -1081,6 +1335,11 @@ export class Game {
     window.removeEventListener('keydown', this._bound.onKeyDown);
     window.removeEventListener('keyup', this._bound.onKeyUp);
     window.removeEventListener('resize', this._bound.onResize);
+    window.removeEventListener('mouseup', this._bound.onMouseUp);
+    this.canvas.removeEventListener('mousedown', this._bound.onMouseDown);
+    this.canvas.removeEventListener('contextmenu', this._bound.onContextMenu);
+    this.canvas.removeEventListener('wheel', this._bound.onWheel);
+    this.controls.dispose();
     this.renderer.setAnimationLoop(null);
   }
 }
@@ -1145,25 +1404,4 @@ function unstickFromWalls(pos, radius, walls) {
     }
     if (!pushed) break;
   }
-}
-
-function rayAABB(origin, dir, min, max) {
-  let tmin = 0, tmax = Infinity;
-  const o = [origin.x, origin.y, origin.z];
-  const d = [dir.x, dir.y, dir.z];
-  const mn = [min.x, min.y, min.z];
-  const mx = [max.x, max.y, max.z];
-  for (let i = 0; i < 3; i++) {
-    if (Math.abs(d[i]) < 1e-8) {
-      if (o[i] < mn[i] || o[i] > mx[i]) return null;
-    } else {
-      let t1 = (mn[i] - o[i]) / d[i];
-      let t2 = (mx[i] - o[i]) / d[i];
-      if (t1 > t2) [t1, t2] = [t2, t1];
-      tmin = Math.max(tmin, t1);
-      tmax = Math.min(tmax, t2);
-      if (tmin > tmax) return null;
-    }
-  }
-  return tmin;
 }

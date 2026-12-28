@@ -1,6 +1,7 @@
 // Gestão de ecrãs, menus, avatar, configurações, lobby e HUD (tudo o que é DOM).
 import * as THREE from 'three';
-import { buildAvatar, SUIT_COLORS, OUTFITS, HATS, colorIdToHex } from './avatar.js';
+import { buildAvatar, setHeldWeapon, SUIT_COLORS, PATTERNS, OUTFITS, HATS, BACKS,
+  PATTERN_LABELS, OUTFIT_LABELS, HAT_LABELS, BACK_LABELS, colorIdToHex } from './avatar.js';
 import { WEAPON_SKINS } from './weapons.js';
 import { buildMap, listMaps, getMapLabel } from './maps.js';
 
@@ -8,11 +9,16 @@ const LS_AVATAR = 'limpezes_avatar_v1';
 const LS_SETTINGS = 'limpezes_settings_v1';
 
 export function loadAvatar() {
+  const defaults = {
+    color: 'azul', pattern: 'liso', outfit: 'nenhum', hat: 'nenhum', back: 'mochila',
+    weaponSkin: 'padrao', name: 'Jogador' + Math.floor(Math.random() * 999)
+  };
   try {
     const raw = localStorage.getItem(LS_AVATAR);
-    if (raw) return JSON.parse(raw);
+    // Avatares guardados antes não têm os campos novos: completa-os.
+    if (raw) return { ...defaults, ...JSON.parse(raw) };
   } catch (e) {}
-  return { color: 'azul', outfit: 'nenhum', hat: 'nenhum', weaponSkin: 'padrao', name: 'Jogador' + Math.floor(Math.random() * 999) };
+  return defaults;
 }
 export function saveAvatar(a) { localStorage.setItem(LS_AVATAR, JSON.stringify(a)); }
 
@@ -70,15 +76,21 @@ export function initAvatarEditor(onChange) {
   scene.add(new THREE.AmbientLight(0xffffff, 0.9));
   const dl = new THREE.DirectionalLight(0xffffff, 0.6); dl.position.set(2, 4, 3); scene.add(dl);
   const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 20);
-  camera.position.set(0, 1.2, 3.4);
-  camera.lookAt(0, 1.05, 0);
+  camera.position.set(0, 1.45, 4.1);
+  camera.lookAt(0, 1.15, 0);
 
   let current = loadAvatar();
   let group = null;
+  let rot = 0.5;
 
   function render3D() {
     if (group) scene.remove(group);
-    group = buildAvatar({ colorHex: colorIdToHex(current.color), outfit: current.outfit, hat: current.hat });
+    group = buildAvatar({
+      colorHex: colorIdToHex(current.color), pattern: current.pattern,
+      outfit: current.outfit, hat: current.hat, back: current.back
+    });
+    setHeldWeapon(group, 'ak_perfume', current.weaponSkin); // para veres a skin da arma
+    group.rotation.y = rot;
     scene.add(group);
   }
   render3D();
@@ -92,7 +104,6 @@ export function initAvatarEditor(onChange) {
   new ResizeObserver(resize).observe(canvas);
   resize();
 
-  let rot = 0;
   function loop() {
     rot += 0.01;
     if (group) group.rotation.y = rot;
@@ -113,32 +124,26 @@ export function initAvatarEditor(onChange) {
     });
   }
 
-  function buildOptionRow(containerId, options, currentKeyGetter, labelFn, onPick) {
-    const row = document.getElementById(containerId);
-    row.innerHTML = '';
-    options.forEach(opt => {
-      const btn = document.createElement('button');
-      btn.className = 'opt-btn' + (currentKeyGetter() === opt ? ' selected' : '');
-      btn.textContent = labelFn(opt);
-      btn.onclick = () => { onPick(opt); persist(); render3D();
-        buildOutfits(); buildHats(); buildWeaponSkins(); };
-      row.appendChild(btn);
+  // Uma fila de botões para cada categoria de personalização.
+  const categories = [
+    { id: 'pattern-options', field: 'pattern', options: PATTERNS, label: k => PATTERN_LABELS[k] },
+    { id: 'outfit-options', field: 'outfit', options: OUTFITS, label: k => OUTFIT_LABELS[k] },
+    { id: 'hat-options', field: 'hat', options: HATS, label: k => HAT_LABELS[k] },
+    { id: 'back-options', field: 'back', options: BACKS, label: k => BACK_LABELS[k] },
+    { id: 'weaponskin-options', field: 'weaponSkin', options: Object.keys(WEAPON_SKINS), label: k => WEAPON_SKINS[k].label }
+  ];
+  function buildOptionRows() {
+    categories.forEach(cat => {
+      const row = document.getElementById(cat.id);
+      row.innerHTML = '';
+      cat.options.forEach(opt => {
+        const btn = document.createElement('button');
+        btn.className = 'opt-btn' + (current[cat.field] === opt ? ' selected' : '');
+        btn.textContent = cat.label(opt);
+        btn.onclick = () => { current[cat.field] = opt; persist(); render3D(); buildOptionRows(); };
+        row.appendChild(btn);
+      });
     });
-  }
-  function buildOutfits() {
-    buildOptionRow('outfit-options', OUTFITS, () => current.outfit,
-      o => o === 'nenhum' ? 'Nenhum' : o === 'avental' ? 'Avental' : o === 'gala' ? 'Fato de Gala' : 'Colete Tático',
-      o => current.outfit = o);
-  }
-  function buildHats() {
-    buildOptionRow('hat-options', HATS, () => current.hat,
-      h => ({ nenhum: 'Nenhum', mascara_gas: 'Máscara de Gás', luva_cabeca: 'Luva na Cabeça', coroa: 'Coroa', oculos: 'Óculos Escuros' })[h],
-      h => current.hat = h);
-  }
-  function buildWeaponSkins() {
-    buildOptionRow('weaponskin-options', Object.keys(WEAPON_SKINS), () => current.weaponSkin,
-      k => WEAPON_SKINS[k].label,
-      k => current.weaponSkin = k);
   }
 
   const nameInput = document.getElementById('input-name');
@@ -147,7 +152,7 @@ export function initAvatarEditor(onChange) {
 
   function persist() { saveAvatar(current); onChange && onChange(current); }
 
-  buildSwatches(); buildOutfits(); buildHats(); buildWeaponSkins();
+  buildSwatches(); buildOptionRows();
   onChange && onChange(current);
   return { getAvatar: () => current };
 }
@@ -168,6 +173,11 @@ export function initSettingsScreen(onChange) {
   }
   pickQuality(s.quality);
 
+  function pickHitboxes(on) {
+    document.querySelectorAll('#hitbox-options .opt-btn').forEach(b => b.classList.toggle('selected', (b.dataset.h === 'on') === !!on));
+  }
+  pickHitboxes(s.hitboxes);
+
   function emit() { saveSettings(s); onChange && onChange(s); }
 
   sens.oninput = () => { s.sens = Number(sens.value); document.getElementById('val-sens').textContent = s.sens; emit(); };
@@ -175,6 +185,9 @@ export function initSettingsScreen(onChange) {
   fov.oninput = () => { s.fov = Number(fov.value); document.getElementById('val-fov').textContent = s.fov; emit(); };
   document.querySelectorAll('#quality-options .opt-btn').forEach(b => {
     b.onclick = () => { s.quality = b.dataset.q; pickQuality(s.quality); emit(); };
+  });
+  document.querySelectorAll('#hitbox-options .opt-btn').forEach(b => {
+    b.onclick = () => { s.hitboxes = b.dataset.h === 'on'; pickHitboxes(s.hitboxes); emit(); };
   });
 
   onChange && onChange(s);
@@ -270,6 +283,7 @@ export function setHealthBar(health, isBoss) {
   const fill = document.getElementById('health-fill');
   const max = isBoss ? 500 : 100;
   fill.style.width = Math.max(0, Math.min(100, (health / max) * 100)) + '%';
+  document.getElementById('health-num').textContent = Math.ceil(health);
   fill.style.background = health < 30 ? '#ff4d4d' : health < 60 ? '#ffd400' : '#35d07f';
 }
 
@@ -282,6 +296,22 @@ export function setBossBar(visible, health) {
 export function setWeaponHud(state) {
   document.getElementById('weapon-name').textContent = state.name;
   document.getElementById('ammo-count').textContent = `${state.reloading ? 'A RECARREGAR...' : state.ammo + '/' + state.reserve}`;
+}
+
+let hitTimer = null;
+// Indicador no centro do ecrã: quanto tiraste, se foi na cabeça e se eliminaste.
+export function showHitMarker({ damage, head, kill }) {
+  const el = document.getElementById('hitmarker');
+  el.className = 'show' + (head ? ' head' : '') + (kill ? ' kill' : '');
+  const amount = damage ? `${head ? 'CABEÇA ' : ''}-${damage}` : (head ? 'CABEÇA' : '');
+  document.getElementById('hit-text').textContent = kill ? `${amount} 💀`.trim() : amount;
+  clearTimeout(hitTimer);
+  hitTimer = setTimeout(() => { el.className = ''; }, kill ? 900 : 500);
+}
+
+export function setScope(on) {
+  document.getElementById('scope').classList.toggle('hidden', !on);
+  document.getElementById('crosshair').classList.toggle('hidden', on);
 }
 
 export function pushKillFeed(line) {
@@ -297,11 +327,13 @@ export function setWhiteout(active) {
   document.getElementById('whiteout').classList.toggle('active', active);
 }
 
+let bannerTimer = null;
 export function showMatchBanner(text, ms = 2500) {
   const el = document.getElementById('match-banner');
   el.textContent = text;
   el.classList.remove('hidden');
-  if (ms > 0) setTimeout(() => el.classList.add('hidden'), ms);
+  clearTimeout(bannerTimer); // um aviso antigo não apaga o novo antes do tempo
+  if (ms > 0) bannerTimer = setTimeout(() => el.classList.add('hidden'), ms);
 }
 export function hideMatchBanner() { document.getElementById('match-banner').classList.add('hidden'); }
 

@@ -67,16 +67,20 @@
     <div class="avatar-editor">
       <canvas id="avatar-canvas"></canvas>
       <div class="avatar-controls">
-        <label>Cor do Fato</label>
-        <div id="color-swatches" class="swatch-row"></div>
-        <label>Roupa</label>
-        <div id="outfit-options" class="option-row"></div>
-        <label>Máscara / Chapéu</label>
-        <div id="hat-options" class="option-row"></div>
-        <label>Skin da Arma</label>
-        <div id="weaponskin-options" class="option-row"></div>
         <label>Nome</label>
         <input id="input-name" class="pixel-input" maxlength="16" placeholder="O teu nome" />
+        <label>Cor do Fato</label>
+        <div id="color-swatches" class="swatch-row"></div>
+        <label>Padrão do Fato</label>
+        <div id="pattern-options" class="option-row"></div>
+        <label>Skin da Arma</label>
+        <div id="weaponskin-options" class="option-row"></div>
+        <label>Roupa</label>
+        <div id="outfit-options" class="option-row"></div>
+        <label>Chapéu / Cara</label>
+        <div id="hat-options" class="option-row"></div>
+        <label>Costas</label>
+        <div id="back-options" class="option-row"></div>
       </div>
     </div>
     <button class="btn-pixel btn-back" data-back="screen-main">◀ GUARDAR E VOLTAR</button>
@@ -98,6 +102,11 @@
       <button class="opt-btn" data-q="baixa">Baixa</button>
       <button class="opt-btn" data-q="media">Média</button>
       <button class="opt-btn" data-q="alta">Alta</button>
+    </div>
+    <label>Mostrar Hitboxes (tecla H em jogo)</label>
+    <div class="option-row" id="hitbox-options">
+      <button class="opt-btn" data-h="off">Não</button>
+      <button class="opt-btn" data-h="on">Sim</button>
     </div>
     <button class="btn-pixel btn-back" data-back="screen-main">◀ GUARDAR E VOLTAR</button>
   </div>
@@ -137,11 +146,13 @@
   <canvas id="game-canvas"></canvas>
 
   <div id="hud">
+    <div id="scope" class="hidden"><div class="scope-ring"></div></div>
     <div id="crosshair">+</div>
+    <div id="hitmarker"><span class="hit-x">✕</span><span id="hit-text"></span></div>
 
     <div id="hud-bottom-left">
       <div class="hud-bar-wrap">
-        <div class="hud-label">VIDA</div>
+        <div class="hud-label">VIDA <span id="health-num">100</span></div>
         <div class="hud-bar"><div id="health-fill" class="hud-bar-fill health"></div></div>
       </div>
       <div id="weapon-info">
@@ -182,6 +193,8 @@
         <button id="touch-btn-weapon-prev" class="touch-btn small">‹</button>
         <button id="touch-btn-weapon-next" class="touch-btn small">›</button>
         <button id="touch-btn-fire" class="touch-btn fire">TIRO</button>
+        <button id="touch-btn-zoom" class="touch-btn small hidden">🔍</button>
+        <button id="touch-btn-pause" class="touch-btn small">⏸</button>
       </div>
       <button id="touch-btn-interact" class="touch-btn hidden">LOJA</button>
     </div>

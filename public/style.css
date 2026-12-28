@@ -154,7 +154,15 @@ canvas { image-rendering: pixelated; display: block; }
 
 .avatar-editor { display: flex; gap: 20px; }
 #avatar-canvas { width: 260px; height: 320px; background: #03101a; border: 2px solid var(--soap-blue); }
-.avatar-controls { flex: 1; display: flex; flex-direction: column; min-width: 260px; }
+.avatar-controls {
+  flex: 1; display: flex; flex-direction: column; min-width: 260px; max-width: 520px;
+  max-height: 58vh; overflow-y: auto; padding-right: 8px;
+}
+.avatar-controls > * { flex-shrink: 0; }
+/* Barra de deslocamento visível, para se perceber que há mais opções em baixo. */
+.avatar-controls::-webkit-scrollbar, #shop-items::-webkit-scrollbar { width: 10px; }
+.avatar-controls::-webkit-scrollbar-track, #shop-items::-webkit-scrollbar-track { background: #06121a; }
+.avatar-controls::-webkit-scrollbar-thumb, #shop-items::-webkit-scrollbar-thumb { background: var(--cyan); }
 
 /* ---------------- LOBBY ---------------- */
 .lobby-top { display: flex; justify-content: space-between; align-items: center; }
@@ -212,15 +220,20 @@ canvas { image-rendering: pixelated; display: block; }
 #shop-prompt b { color: var(--green); }
 @keyframes shop-prompt-pulse { 0%, 100% { opacity: 0.75; } 50% { opacity: 1; } }
 
-.panel-shop { min-width: 420px; }
+.panel-shop { width: min(760px, 92vw); }
 .shop-cash { font-size: 16px; color: var(--accent); margin: 0 0 6px 0; }
-#shop-items { display: flex; flex-direction: column; gap: 10px; max-height: 50vh; overflow-y: auto; }
+#shop-items {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px;
+  max-height: 52vh; overflow-y: auto; flex-shrink: 1; min-height: 120px;
+}
 .shop-item {
   display: flex; justify-content: space-between; align-items: center; gap: 10px;
   background: rgba(0,0,0,0.3); border: 2px solid var(--cyan); padding: 8px 12px;
 }
 .shop-item .shop-item-name { font-size: 14px; }
 .shop-item .shop-item-price { font-size: 12px; opacity: 0.8; margin-top: 2px; }
+.shop-item .shop-item-stats { font-size: 11px; color: var(--cyan); margin-top: 3px; }
+.shop-item-actions { display: flex; flex-direction: column; gap: 6px; }
 .shop-item button {
   font-family: 'Courier New', monospace; font-size: 13px; font-weight: bold;
   padding: 6px 10px; background: var(--green); color: #06220f; border: 2px solid #000;
@@ -262,6 +275,7 @@ canvas { image-rendering: pixelated; display: block; }
 #whiteout.active { opacity: 0.85; }
 
 #pause-overlay { z-index: 50; background: rgba(0,0,0,0.6); }
+#shop-overlay { z-index: 45; }
 #click-to-play { z-index: 40; position: absolute; inset: 0; background: rgba(0,0,0,0.5); cursor: pointer; }
 
 @media (max-width: 700px) {
@@ -269,6 +283,52 @@ canvas { image-rendering: pixelated; display: block; }
   .panel-wide { min-width: 92vw; }
   .avatar-editor { flex-direction: column; }
 }
+
+/* ---------------- Indicador de acerto e mira telescópica ---------------- */
+#hitmarker {
+  position: absolute; top: 50%; left: 50%; width: 0; height: 0;
+  opacity: 0; font-weight: bold; text-shadow: 2px 2px 0 #000;
+}
+#hitmarker.show { opacity: 1; }
+#hitmarker .hit-x {
+  position: absolute; transform: translate(-50%, -50%); font-size: 30px; color: #fff;
+}
+#hit-text {
+  position: absolute; top: 18px; left: 0; transform: translateX(-50%);
+  white-space: nowrap; font-size: 16px; color: #fff;
+}
+#hitmarker.head .hit-x, #hitmarker.head #hit-text { color: var(--accent); }
+#hitmarker.head #hit-text { font-size: 20px; }
+#hitmarker.kill .hit-x { color: var(--danger); font-size: 42px; }
+
+#scope { position: absolute; inset: 0; overflow: hidden; }
+.scope-ring {
+  position: absolute; top: 50%; left: 50%; width: 86vmin; height: 86vmin;
+  transform: translate(-50%, -50%); border-radius: 50%; border: 4px solid #000;
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.93);
+}
+.scope-ring::before, .scope-ring::after {
+  content: ''; position: absolute; background: #000;
+}
+.scope-ring::before { left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; }
+.scope-ring::after { top: 0; bottom: 0; left: 50%; width: 2px; margin-left: -1px; }
+
+/* Ecrãs baixos (telemóvel na horizontal): menus mais compactos. */
+@media (max-height: 520px) {
+  .panel { padding: 12px 18px; gap: 8px; max-height: 96vh; }
+  .panel h2 { margin: 0; font-size: 18px; }
+  #avatar-canvas { width: 180px; height: 220px; }
+  .avatar-controls { max-height: 62vh; }
+  #shop-items { max-height: 48vh; }
+  .panel .btn-pixel { padding: 8px 12px; font-size: 15px; flex-shrink: 0; }
+  /* minimapa mais pequeno, para não tapar os botões R e granada */
+  #minimap { width: 100px; height: 100px; top: 8px; right: 8px; }
+  body.is-touch #touch-btn-reload, body.is-touch #touch-btn-grenade { bottom: 195px; }
+}
+
+/* Em ecrãs táteis o joystick ocupa o canto de baixo: a vida passa para cima. */
+body.is-touch #hud-bottom-left { top: 8px; bottom: auto; left: 10px; width: 200px; }
+body.is-touch #kill-feed { top: 108px; left: 10px; }
 
 /* ---------------- Mobile: ecrã forçado a horizontal ---------------- */
 /* O jogo em si já ocupa sempre o ecrã todo (canvas a 100%), por isso basta
@@ -344,6 +404,11 @@ html.force-landscape #rotate-hint { display: flex; }
 #touch-btn-grenade { right: 140px; bottom: 210px; }
 #touch-btn-weapon-prev { right: 210px; bottom: 60px; }
 #touch-btn-weapon-next { right: 210px; bottom: 130px; }
+#touch-btn-zoom { right: 40px; bottom: 30px; border-color: var(--accent); }
+#touch-btn-pause { right: 172px; top: 18px; }
+@media (max-height: 520px) { #touch-btn-pause { right: 124px; top: 8px; } }
+/* No telemóvel há o botão LOJA; "Prime E" não faz sentido. */
+body.is-touch #shop-prompt { display: none; }
 #touch-btn-interact {
   left: 50%; bottom: 40px; transform: translateX(-50%);
   width: 86px; height: 58px; border-radius: 10px; font-size: 14px;

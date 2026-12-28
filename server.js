@@ -223,6 +223,7 @@ class Room {
       if (rooms.get(this.code) === this) {
         this.state = 'lobby';
         this.broadcastLobby();
+        this.maybeStartVoting(); // com 2 ou mais na sala, começa logo nova votação
       }
     }, 8000);
   }
@@ -356,7 +357,7 @@ io.on('connection', socket => {
     socket.to(room.code).emit('grenade:thrown', { id: socket.id, ...data });
   });
 
-  socket.on('player:hit', ({ targetId, damage, weapon }) => {
+  socket.on('player:hit', ({ targetId, damage, weapon, headshot }) => {
     const room = getOrNull(currentRoomCode);
     if (!room || room.state !== 'playing') return;
     const attacker = room.players.get(socket.id);
@@ -369,7 +370,7 @@ io.on('connection', socket => {
     io.to(room.code).emit('player:damaged', { id: targetId, health: target.health, by: socket.id });
 
     if (target.health <= 0) {
-      handleElimination(room, attacker, target, weapon);
+      handleElimination(room, attacker, target, weapon, !!headshot);
     }
   });
 
@@ -387,14 +388,14 @@ io.on('connection', socket => {
   });
 });
 
-function handleElimination(room, attacker, target, weapon) {
+function handleElimination(room, attacker, target, weapon, headshot) {
   target.alive = false;
   target.deaths++;
   attacker.kills++;
 
   const verbs = ['desinfetou', 'esfregou', 'deu polimento a', 'passou a esfregona em', 'borrifou', 'eliminou a sujidade de'];
-  const feedLine = `${attacker.name} ${randomPick(verbs)} ${target.name}`;
-  io.to(room.code).emit('kill:feed', { line: feedLine, attackerId: attacker.id, targetId: target.id, weapon });
+  const feedLine = `${attacker.name} ${randomPick(verbs)} ${target.name}${headshot ? ' 🎯 na cabeça' : ''}`;
+  io.to(room.code).emit('kill:feed', { line: feedLine, attackerId: attacker.id, targetId: target.id, weapon, headshot });
 
   if (room.mode === 'infeccao') {
     // vítima passa para os infetados, a menos que o atacante também já seja infetado (fogo amigo infetado->limpo é raro aqui)

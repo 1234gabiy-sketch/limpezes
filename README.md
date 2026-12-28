@@ -15,7 +15,8 @@ limpezes/
     └── js/
         ├── main.js          # liga tudo (navegação, rede, estado)
         ├── engine.js         # motor 3D: câmara FPS, colisões, armas, granadas
-        ├── weapons.js        # definições e modelos voxel das 5 armas
+        ├── weapons.js        # definições, skins e modelos voxel das 9 armas
+        ├── hitbox.js         # hitboxes por parte do corpo (cabeça, tronco, braços, pernas)
         ├── avatar.js         # avatar "Among Us" pixelado + customização
         ├── maps.js           # geração dos 3 mapas (texturas NearestFilter)
         ├── bots.js           # IA básica para o modo Solo
@@ -89,10 +90,34 @@ git push -u origin main
 | Shift | Correr |
 | Clique Esquerdo | Disparar / Atacar |
 | R | Recarregar |
-| 1–5 ou Scroll | Trocar de arma |
+| Clique Direito | Mira telescópica (Sniper Cotonete) |
+| 1–9 ou Scroll | Trocar de arma |
 | G | Equipar Granada Lixívia |
+| H | Mostrar/esconder hitboxes |
 | Tab | Placar |
 | Esc | Pausa |
+
+No telemóvel: joystick para andar, arrastar o dedo para olhar, botões para disparar, saltar, recarregar, trocar de arma e fazer zoom. O botão **⏸** abre a pausa.
+
+## Dano por parte do corpo
+
+Toda a gente tem 100 de vida. Com a arma normal (.38 Limpa-Vidros) bastam **2 tiros na cabeça**, ou **5 no tronco, braços ou pernas**. As outras armas seguem a mesma regra: na cabeça fazem 2,5x o dano. Chapéus e acessórios não aumentam a hitbox.
+
+## Armas
+
+| Tecla | Arma | Preço no Solo |
+|---|---|---|
+| 1 | .38 Limpa-Vidros | grátis |
+| 2 | AK-Perfume | $150 |
+| 3 | Caçadeira Desentupidor | $120 |
+| 4 | Granada Lixívia | $90 |
+| 5 | Martelo Esfregona | grátis |
+| 6 | Aspirador Turbo | $180 |
+| 7 | Sniper Cotonete | $220 |
+| 8 | Bazuca Rolo | $280 |
+| 9 | Vassoura Katana | $70 |
+
+No multijogador estão todas disponíveis.
 
 ## Modos de jogo
 

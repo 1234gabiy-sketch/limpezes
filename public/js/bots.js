@@ -1,36 +1,20 @@
 // IA básica para o modo Solo: patrulha, persegue e dispara.
 import * as THREE from 'three';
-import { buildAvatar, SUIT_COLORS, poseIdle, poseWalk, poseShoot, poseDeath } from './avatar.js';
+import { buildAvatar, setHeldWeapon, SUIT_COLORS, PATTERNS, OUTFITS, HATS, BACKS, poseIdle, poseWalk, poseShoot, poseDeath } from './avatar.js';
+import { WEAPON_SKINS } from './weapons.js';
+import { rayAABB } from './hitbox.js';
 
 const SHOOT_ANIM_MS = 260;
 const DEATH_ANIM_MS = 900;
 
 const BOT_NAMES = ['Zé da Limpeza', 'Dona Fátima', 'Sr. Alfacinha', 'Mestre Lixívia', 'Vassoura Vingativa', 'Capitão Esfrega'];
 
-// Interseção raio/caixa (AABB) pelo método das "fatias" - igual ao usado no
-// motor principal (engine.js), copiado aqui para os bots poderem verificar
-// se têm linha de vista livre antes de disparar (para não atirarem através
-// de paredes).
-function rayAABB(origin, dir, min, max) {
-  let tmin = 0, tmax = Infinity;
-  const o = [origin.x, origin.y, origin.z];
-  const d = [dir.x, dir.y, dir.z];
-  const mn = [min.x, min.y, min.z];
-  const mx = [max.x, max.y, max.z];
-  for (let i = 0; i < 3; i++) {
-    if (Math.abs(d[i]) < 1e-8) {
-      if (o[i] < mn[i] || o[i] > mx[i]) return null;
-    } else {
-      let t1 = (mn[i] - o[i]) / d[i];
-      let t2 = (mx[i] - o[i]) / d[i];
-      if (t1 > t2) [t1, t2] = [t2, t1];
-      tmin = Math.max(tmin, t1);
-      tmax = Math.min(tmax, t2);
-      if (tmin > tmax) return null;
-    }
-  }
-  return tmin;
-}
+// Os bots usam a "arma normal" (.38): 5 acertos no corpo ou 2 na cabeça matam.
+// Para continuar justo, acertam só parte das vezes e raramente na cabeça.
+const BOT_HIT_CHANCE = 0.35;
+const BOT_HEADSHOT_CHANCE = 0.1;
+
+const pick = list => list[Math.floor(Math.random() * list.length)];
 
 // Verifica se não há nenhuma parede entre dois pontos (linha de vista livre).
 function hasLineOfSight(from, to, walls) {
@@ -63,8 +47,12 @@ export class Bot {
     this.shootRange = 16;
 
     const color = SUIT_COLORS[idx % SUIT_COLORS.length].hex;
-    this.mesh = buildAvatar({ colorHex: color, outfit: 'colete', hat: 'nenhum' });
+    // Cada bot veste-se à sorte, para se verem os acessórios todos em jogo.
+    this.mesh = buildAvatar({
+      colorHex: color, pattern: pick(PATTERNS), outfit: pick(OUTFITS), hat: pick(HATS), back: pick(BACKS)
+    });
     this.rig = this.mesh.userData.rig;
+    setHeldWeapon(this.mesh, 'spray_limpa_vidros', pick(Object.keys(WEAPON_SKINS)));
     const spawn = mapInfo.spawnPoints[idx % mapInfo.spawnPoints.length];
     this.mesh.position.set(spawn.x, 0, spawn.z);
     this.position = this.mesh.position;
@@ -117,7 +105,7 @@ export class Bot {
    * @param {number} dt
    * @param {Array<{id:string, position:THREE.Vector3, alive:boolean, isPlayer:boolean, ref?:Bot}>} targets
    * @param {Array<{min:THREE.Vector3, max:THREE.Vector3}>} walls paredes/props do mapa, para verificar linha de vista
-   * @param {(attacker:Bot, target:object, hit:boolean, dmg:number) => void} onShoot
+   * @param {(attacker:Bot, target:object, hit:boolean, part:string) => void} onShoot
    */
   update(dt, targets, walls, onShoot) {
     if (!this.alive) {
@@ -162,23 +150,28 @@ export class Bot {
       dir.normalize();
       this.mesh.rotation.y = Math.atan2(dir.x, dir.z);
 
-      if (dist > this.shootRange * 0.7) {
+      // Só dispara se tiver mesmo linha de vista livre - sem isto os bots
+      // acertavam (ou pareciam acertar) em alvos do outro lado de paredes.
+      const eyeFrom = this.position.clone(); eyeFrom.y += 1.5;
+      // A posição do jogador já é à altura dos olhos; a dos bots é nos pés.
+      const eyeTo = nearest.position.clone();
+      if (!nearest.isPlayer) eyeTo.y += 1.5;
+      const canSee = hasLineOfSight(eyeFrom, eyeTo, walls);
+
+      // Perto mas sem ver o alvo: continua a andar, senão ficavam parados
+      // atrás de uma prateleira para sempre.
+      if (dist > this.shootRange * 0.7 || !canSee) {
         this.position.addScaledVector(dir, this.speed * dt);
         this.isMoving = true;
       }
 
       this.shootCooldown -= dt;
-      if (dist < this.shootRange && this.shootCooldown <= 0) {
-        // Só dispara se tiver mesmo linha de vista livre - sem isto os bots
-        // acertavam (ou pareciam acertar) em alvos do outro lado de paredes.
-        const eyeFrom = this.position.clone(); eyeFrom.y += 1.5;
-        const eyeTo = nearest.position.clone(); eyeTo.y += 1.5;
-        if (hasLineOfSight(eyeFrom, eyeTo, walls)) {
-          this.shootCooldown = 0.9 + Math.random() * 0.6;
-          const hit = Math.random() < 0.55; // bots não são snipers perfeitos
-          this.shootAnimUntil = performance.now() + SHOOT_ANIM_MS;
-          if (onShoot) onShoot(this, nearest, hit, 8 + Math.random() * 10);
-        }
+      if (canSee && dist < this.shootRange && this.shootCooldown <= 0) {
+        this.shootCooldown = 0.9 + Math.random() * 0.6;
+        const hit = Math.random() < BOT_HIT_CHANCE; // bots não são snipers perfeitos
+        const part = Math.random() < BOT_HEADSHOT_CHANCE ? 'head' : 'torso';
+        this.shootAnimUntil = performance.now() + SHOOT_ANIM_MS;
+        if (onShoot) onShoot(this, nearest, hit, part);
       }
     }
 

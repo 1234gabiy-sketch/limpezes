@@ -3,6 +3,7 @@ import * as Net from './network.js';
 import * as UI from './ui.js';
 import { Game } from './engine.js';
 import { getMapLabel } from './maps.js';
+import { getWeapon, partDamage } from './weapons.js';
 
 Net.connect();
 UI.initMenuBackground();
@@ -63,7 +64,12 @@ function createGame() {
       }
     },
     onHealthChange: (health, isBoss) => UI.setHealthBar(health, isBoss),
-    onWeaponChange: state => UI.setWeaponHud(state),
+    onWeaponChange: state => {
+      UI.setWeaponHud(state);
+      document.getElementById('touch-btn-zoom').classList.toggle('hidden', !state.zoomable);
+    },
+    onHit: hit => UI.showHitMarker(hit),
+    onZoomChange: zoomed => UI.setScope(zoomed),
     onKillFeedLine: line => UI.pushKillFeed(line),
     onWhiteout: active => UI.setWhiteout(active),
     onLocalDied: () => {
@@ -72,13 +78,7 @@ function createGame() {
     },
     onLocalKill: () => { scoreboardState[myId] && (scoreboardState[myId].kills = (scoreboardState[myId].kills || 0) + 1); },
     onScoreboardToggle: () => { UI.showScoreboard(true, Object.values(scoreboardState)); },
-    onPauseRequest: () => {
-      if (!matchStarted) return;
-      if (shopOpen) { closeShop(); return; }
-      document.getElementById('pause-overlay').classList.add('active');
-      game.unlockPointer();
-      game.paused = true;
-    },
+    onPauseRequest: () => requestPause(),
     onCashChange: cash => {
       const el = document.getElementById('cash-counter');
       if (el) {
@@ -100,6 +100,15 @@ function createGame() {
   window.__game = game; // útil para depuração a partir da consola
 }
 createGame();
+
+// Esc no PC, botão ⏸ no telemóvel.
+function requestPause() {
+  if (!matchStarted) return;
+  if (shopOpen) { closeShop(); return; }
+  document.getElementById('pause-overlay').classList.add('active');
+  game.unlockPointer();
+  game.paused = true;
+}
 
 // Estes dois inicializam DOM que invoca o callback de imediato (estado inicial),
 // por isso só correm depois de `game` já ter sido criado acima.
@@ -187,6 +196,7 @@ function exitMatchUI() {
   document.getElementById('touch-controls').classList.add('hidden');
   document.getElementById('cash-counter').classList.add('hidden');
   document.getElementById('shop-prompt').classList.add('hidden');
+  UI.setScope(false);
   closeShop();
 }
 
@@ -196,42 +206,60 @@ function exitMatchUI() {
 // ---------------------------------------------------------------------------
 let shopOpen = false;
 
+// Resumo de quantos acertos são precisos para eliminar (100 de vida).
+function weaponStats(key) {
+  const def = getWeapon(key);
+  if (def.type === 'rocket') return 'Explode em área · 1 tiro em cheio';
+  if (def.type === 'grenade') return 'Nuvem tóxica em área';
+  if (def.type === 'spread') return `${def.pellets} chumbos · letal de perto`;
+  const body = Math.ceil(100 / def.damage);
+  if (def.type === 'melee') return `Corpo a corpo · ${body} golpes`;
+  return `Tiros: cabeça ${Math.ceil(100 / partDamage(def, 'head'))} · corpo ${body}`;
+}
+
+function shopButton(label, className, disabled, onClick) {
+  const btn = document.createElement('button');
+  btn.textContent = label;
+  btn.className = className;
+  btn.disabled = disabled;
+  btn.onclick = onClick;
+  return btn;
+}
+
 function renderShopItems() {
   if (!game) return;
   const container = document.getElementById('shop-items');
+  const scroll = container.scrollTop;
   container.innerHTML = '';
   game.getShopOfferings().forEach(item => {
     const row = document.createElement('div');
     row.className = 'shop-item';
     const info = document.createElement('div');
-    info.innerHTML = `<div class="shop-item-name">${item.name}</div><div class="shop-item-price">$${item.price}${item.owned ? ' · já tens' : ''}</div>`;
+    info.innerHTML = `<div class="shop-item-name">${item.name}</div>` +
+      `<div class="shop-item-price">${item.price ? '$' + item.price : 'Grátis'}${item.owned ? ' · já tens' : ''}</div>` +
+      `<div class="shop-item-stats">${weaponStats(item.key)}</div>`;
     row.appendChild(info);
-    const btn = document.createElement('button');
-    if (item.owned) {
-      btn.textContent = 'EQUIPAR';
-      btn.classList.add('owned');
-      btn.onclick = () => game.setWeapon(item.key);
-    } else {
-      btn.textContent = 'COMPRAR';
-      btn.disabled = !item.canAfford;
-      btn.onclick = () => { game.buyWeapon(item.key); renderShopItems(); };
-    }
-    row.appendChild(btn);
-    container.appendChild(row);
 
-    // Recarga de munição (só para armas já compradas, com reserva finita).
+    const actions = document.createElement('div');
+    actions.className = 'shop-item-actions';
     if (item.owned) {
-      const ammoRow = document.createElement('div');
-      ammoRow.className = 'shop-item';
-      ammoRow.innerHTML = `<div class="shop-item-name">Munição extra</div><div class="shop-item-price">$${game.ammoRefillPrice}</div>`;
-      const ammoBtn = document.createElement('button');
-      ammoBtn.textContent = 'RECARREGAR';
-      ammoBtn.disabled = game.cash < game.ammoRefillPrice;
-      ammoBtn.onclick = () => { game.buyAmmo(item.key); renderShopItems(); };
-      ammoRow.appendChild(ammoBtn);
-      container.appendChild(ammoRow);
+      actions.appendChild(shopButton('EQUIPAR', 'owned', false, () => game.setWeapon(item.key)));
+      const def = getWeapon(item.key);
+      if (def.reserve !== Infinity) {
+        const w = game.weapons[item.key];
+        const full = w.ammo >= def.ammo && w.reserve >= def.reserve;
+        actions.appendChild(shopButton(full ? 'MUNIÇÃO CHEIA' : `MUNIÇÃO $${game.ammoRefillPrice}`, '',
+          full || game.cash < game.ammoRefillPrice,
+          () => { game.buyAmmo(item.key); renderShopItems(); }));
+      }
+    } else {
+      actions.appendChild(shopButton('COMPRAR', '', !item.canAfford,
+        () => { game.buyWeapon(item.key); renderShopItems(); }));
     }
+    row.appendChild(actions);
+    container.appendChild(row);
   });
+  container.scrollTop = scroll;
 }
 
 function openShop() {
@@ -270,7 +298,7 @@ function startSoloMatch() {
 
 function quitToMenu() {
   matchStarted = false;
-  if (game) game.stopMatch();
+  if (game) { game.stopMatch(); game.dispose(); } // o jogo antigo deixa de ouvir teclado e rato
   document.getElementById('pause-overlay').classList.remove('active');
   if (!isSoloMatch) Net.send('room:leave');
   isSoloMatch = false;
@@ -308,15 +336,22 @@ Net.on('lobby:update', data => {
     clearInterval(voteEndInterval);
     voteEndInterval = UI.startVoteCountdown(data.voteEndsAt, () => {});
   }
-  if (data.state === 'lobby' && !document.getElementById('screen-game').classList.contains('active')) {
-    // partida terminou, voltámos ao lobby
-  }
-  if ((data.state === 'lobby' || data.state === 'voting') && matchStarted) {
-    // Servidor reiniciou a sala após o fim da partida anterior
-    matchStarted = false;
-    UI.showScreen('screen-lobby');
+  // A partida acabou e o servidor repôs a sala: sai do ecrã de jogo.
+  if ((data.state === 'lobby' || data.state === 'voting') && !isSoloMatch &&
+      document.getElementById('screen-game').classList.contains('active')) {
+    backToLobby();
   }
 });
+
+function backToLobby() {
+  matchStarted = false;
+  game.stopMatch();
+  UI.showScoreboard(false);
+  UI.hideMatchBanner();
+  exitMatchUI();
+  document.querySelectorAll('#voting-panel .opt-btn.selected').forEach(b => b.classList.remove('selected'));
+  UI.showScreen('screen-lobby');
+}
 
 Net.on('match:start', data => {
   isSoloMatch = false;
@@ -377,6 +412,7 @@ Net.on('player:respawn', info => {
 
 Net.on('kill:feed', data => {
   UI.pushKillFeed(data.line);
+  if (data.attackerId === myId) UI.showHitMarker({ kill: true, head: data.headshot });
   if (scoreboardState[data.attackerId]) scoreboardState[data.attackerId].kills++;
   if (scoreboardState[data.targetId]) scoreboardState[data.targetId].deaths++;
   if (data.targetId === myId) {
@@ -387,6 +423,9 @@ Net.on('kill:feed', data => {
 Net.on('match:end', data => {
   matchStarted = false;
   game.unlockPointer();
+  document.getElementById('pause-overlay').classList.remove('active');
+  document.getElementById('click-to-play').classList.remove('active');
+  document.getElementById('click-to-play').classList.add('hidden-flex');
   UI.showMatchBanner(data.reason, 0);
   UI.showScoreboard(true, data.scoreboard);
   exitMatchUI();
@@ -493,7 +532,7 @@ if (isTouch) {
     if (!game) return;
     game.fire();
     clearInterval(fireInterval);
-    fireInterval = setInterval(() => game.fire(), 90);
+    fireInterval = setInterval(() => game.fire(), 60);
   }, () => clearInterval(fireInterval));
 
   bindHoldButton('touch-btn-jump', () => { if (game) game.keys['Space'] = true; }, () => { if (game) game.keys['Space'] = false; });
@@ -505,4 +544,6 @@ if (isTouch) {
   });
   bindHoldButton('touch-btn-weapon-prev', () => { if (game) game.cycleWeapon(-1); });
   bindHoldButton('touch-btn-weapon-next', () => { if (game) game.cycleWeapon(1); });
+  bindHoldButton('touch-btn-zoom', () => { if (game) game.toggleZoom(); });
+  bindHoldButton('touch-btn-pause', () => requestPause());
 }
