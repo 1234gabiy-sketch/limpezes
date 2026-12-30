@@ -1,6 +1,7 @@
 /**
  * LIMPEZES - Servidor Node.js (Express + Socket.io)
- * Gere salas, jogadores, sincronização de posições, tiros, vida, votação e modos de jogo.
+ * Gere salas, a votação em duas rondas (mapa + modo, depois sub-modos) e a
+ * partida. As regras do jogo estão em public/js/rules.mjs, partilhadas com o Solo.
  */
 
 const path = require('path');
@@ -20,20 +21,14 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.get('/health', (req, res) => res.send('ok'));
 
 const PORT = process.env.PORT || 3000;
+const VOTE_SECONDS = Number(process.env.VOTE_SECONDS) || 30;
+const SUBVOTE_SECONDS = Number(process.env.SUBVOTE_SECONDS) || 20;
+const ALL_VOTED_SECONDS = 3;
+const TICK_MS = 100;
+const MAX_PLAYERS = 16;
 
-// ---------------------------------------------------------------------------
-// Constantes de jogo
-// ---------------------------------------------------------------------------
-const MAPS = ['casa_banho', 'supermercado', 'cozinha'];
-const MODES = ['ffa', 'tdm', 'ffa4', 'juggernaut', 'infeccao'];
-const VOTE_SECONDS = 30;
-const KILL_LIMIT = { ffa: 20, tdm: 30, ffa4: 30, juggernaut: 15, infeccao: 0 };
-const RESPAWN_MS = 3000;
-const WEAPON_BASE_HEALTH = 100;
-const JUGGERNAUT_HEALTH = 500;
-
-const TEAM_COLORS_2 = ['azul', 'vermelho'];
-const TEAM_COLORS_4 = ['azul', 'vermelho', 'verde', 'amarelo'];
+let rules = null;   // public/js/rules.mjs
+let mapdata = null; // public/js/mapdata.mjs
 
 function makeRoomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -42,9 +37,8 @@ function makeRoomCode() {
   return code;
 }
 
-function randomPick(arr) {
-  return arr[Math.floor(Math.random() * arr.length)];
-}
+const randomPick = arr => arr[Math.floor(Math.random() * arr.length)];
+const finite = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
 // ---------------------------------------------------------------------------
 // Estado em memória
@@ -57,406 +51,347 @@ class Room {
     this.code = code;
     this.hostId = hostId;
     this.isPublic = isPublic;
-    this.players = new Map(); // id -> player state
-    this.state = 'lobby'; // lobby | voting | playing | ended
-    this.map = randomPick(MAPS);
+    this.players = new Map(); // id -> { id, name, avatar, pos, rot, weapon }
+    this.state = 'lobby'; // lobby | voting | subvoting | playing | ended
+    this.map = randomPick(mapdata.STATIC_MAPS);
     this.mode = 'ffa';
-    this.votes = { map: {}, mode: {} };
+    this.subs = {};
+    this.votes = {};
     this.voteEndsAt = null;
     this.voteTimer = null;
-    this.juggernautId = null;
-    this.infectedIds = new Set();
-    this.killFeed = [];
-    this.createdAt = Date.now();
+    this.match = null;
+    this.loop = null;
   }
+
+  emit(event, data) { io.to(this.code).emit(event, data); }
 
   publicSummary() {
     return {
       code: this.code,
       count: this.players.size,
       mode: this.mode,
+      modeLabel: rules.MODES[this.mode].label,
       map: this.map,
       state: this.state
     };
   }
 
-  broadcastLobby() {
-    io.to(this.code).emit('lobby:update', {
+  lobbyData() {
+    return {
       code: this.code,
       hostId: this.hostId,
-      players: [...this.players.values()].map(p => ({
-        id: p.id, name: p.name, avatar: p.avatar
-      })),
+      players: [...this.players.values()].map(p => ({ id: p.id, name: p.name, avatar: p.avatar })),
       state: this.state,
       map: this.map,
       mode: this.mode,
-      voteEndsAt: this.voteEndsAt
-    });
-  }
-
-  maybeStartVoting() {
-    if (this.state !== 'lobby') return;
-    if (this.players.size >= 2) {
-      this.state = 'voting';
-      this.votes = { map: {}, mode: {} };
-      this.voteEndsAt = Date.now() + VOTE_SECONDS * 1000;
-      clearTimeout(this.voteTimer);
-      this.voteTimer = setTimeout(() => this.finishVoting(), VOTE_SECONDS * 1000);
-      this.broadcastLobby();
-    }
-  }
-
-  cancelVotingIfEmpty() {
-    if (this.state === 'voting' && this.players.size < 2) {
-      clearTimeout(this.voteTimer);
-      this.state = 'lobby';
-      this.voteEndsAt = null;
-      this.broadcastLobby();
-    }
-  }
-
-  finishVoting() {
-    if (this.state !== 'voting') return;
-    // Apurar vencedor dos mapas
-    const mapTally = {};
-    MAPS.forEach(m => (mapTally[m] = 0));
-    Object.values(this.votes.map).forEach(v => { if (mapTally[v] !== undefined) mapTally[v]++; });
-    let bestMap = this.map, bestMapCount = -1;
-    for (const m of MAPS) if (mapTally[m] > bestMapCount) { bestMapCount = mapTally[m]; bestMap = m; }
-
-    const modeTally = {};
-    MODES.forEach(m => (modeTally[m] = 0));
-    Object.values(this.votes.mode).forEach(v => { if (modeTally[v] !== undefined) modeTally[v]++; });
-    let bestMode = this.mode, bestModeCount = -1;
-    for (const m of MODES) if (modeTally[m] > bestModeCount) { bestModeCount = modeTally[m]; bestMode = m; }
-
-    this.map = bestMap;
-    this.mode = bestMode;
-    this.startMatch();
-  }
-
-  startMatch() {
-    this.state = 'playing';
-    this.voteEndsAt = null;
-    this.killFeed = [];
-    this.infectedIds.clear();
-    this.juggernautId = null;
-
-    const ids = [...this.players.keys()];
-
-    // Reset stats e posições
-    ids.forEach((id, idx) => {
-      const p = this.players.get(id);
-      p.kills = 0;
-      p.deaths = 0;
-      p.health = WEAPON_BASE_HEALTH;
-      p.alive = true;
-      p.weapon = 'martelo_esfregona' in {} ? p.weapon : p.weapon; // no-op, mantém arma escolhida
-      p.spawnIndex = idx;
-    });
-
-    if (this.mode === 'tdm') {
-      ids.forEach((id, idx) => {
-        this.players.get(id).team = TEAM_COLORS_2[idx % 2];
-      });
-    } else if (this.mode === 'ffa4') {
-      ids.forEach((id, idx) => {
-        this.players.get(id).team = TEAM_COLORS_4[idx % 4];
-      });
-    } else if (this.mode === 'juggernaut') {
-      const bossId = randomPick(ids);
-      this.juggernautId = bossId;
-      ids.forEach(id => {
-        const p = this.players.get(id);
-        p.team = id === bossId ? 'chefe_sujidade' : 'limpadores';
-        if (id === bossId) {
-          p.health = JUGGERNAUT_HEALTH;
-          p.isBoss = true;
-        } else {
-          p.isBoss = false;
-        }
-      });
-    } else if (this.mode === 'infeccao') {
-      const patientZero = randomPick(ids);
-      this.infectedIds.add(patientZero);
-      ids.forEach(id => {
-        const p = this.players.get(id);
-        p.team = this.infectedIds.has(id) ? 'infetados' : 'limpos';
-        if (this.infectedIds.has(id)) p.weapon = 'martelo_esfregona';
-      });
-    } else {
-      ids.forEach(id => (this.players.get(id).team = 'ffa'));
-    }
-
-    io.to(this.code).emit('match:start', {
-      map: this.map,
-      mode: this.mode,
-      killLimit: KILL_LIMIT[this.mode] || 20,
-      players: ids.map(id => this.serializePlayer(id))
-    });
-  }
-
-  serializePlayer(id) {
-    const p = this.players.get(id);
-    if (!p) return null;
-    return {
-      id: p.id,
-      name: p.name,
-      avatar: p.avatar,
-      team: p.team,
-      health: p.health,
-      alive: p.alive,
-      kills: p.kills,
-      deaths: p.deaths,
-      isBoss: !!p.isBoss,
-      weapon: p.weapon
+      voteEndsIn: this.voteEndsAt ? Math.max(0, this.voteEndsAt - Date.now()) : null,
+      votes: this.votes
     };
   }
 
-  endMatch(reasonText) {
-    this.state = 'ended';
-    const scoreboard = [...this.players.values()]
-      .map(p => ({ id: p.id, name: p.name, kills: p.kills, deaths: p.deaths, team: p.team }))
-      .sort((a, b) => b.kills - a.kills);
-    io.to(this.code).emit('match:end', { reason: reasonText, scoreboard });
-    setTimeout(() => {
-      if (rooms.get(this.code) === this) {
-        this.state = 'lobby';
-        this.broadcastLobby();
-        this.maybeStartVoting(); // com 2 ou mais na sala, começa logo nova votação
+  broadcastLobby() { this.emit('lobby:update', this.lobbyData()); }
+
+  setVoteTimer(seconds) {
+    clearTimeout(this.voteTimer);
+    this.voteEndsAt = Date.now() + seconds * 1000;
+    this.voteTimer = setTimeout(() => this.finishVoting(), seconds * 1000);
+  }
+
+  categories() {
+    return this.state === 'voting' ? ['map', 'mode'] : this.state === 'subvoting' ? rules.MODES[this.mode].subs : [];
+  }
+
+  validVote(category, value) {
+    if (this.state === 'voting') {
+      return category === 'map' ? mapdata.STATIC_MAPS.includes(value) : rules.MODE_KEYS.includes(value);
+    }
+    return rules.SUBMODES[category].options.some(([v]) => v === value);
+  }
+
+  castVote(id, category, value) {
+    if (!this.categories().includes(category) || !this.validVote(category, value)) return;
+    (this.votes[category] = this.votes[category] || {})[id] = value;
+    this.emit('vote:update', { votes: this.votes });
+    // Toda a gente já votou em tudo: não vale a pena esperar o relógio todo.
+    const everyone = this.categories().every(c => [...this.players.keys()].every(pid => this.votes[c] && this.votes[c][pid]));
+    if (everyone && this.voteEndsAt - Date.now() > ALL_VOTED_SECONDS * 1000) {
+      this.setVoteTimer(ALL_VOTED_SECONDS);
+      this.broadcastLobby();
+    }
+  }
+
+  maybeStartVoting() {
+    if (this.state !== 'lobby' || this.players.size < 2) return;
+    this.state = 'voting';
+    this.votes = { map: {}, mode: {} };
+    this.setVoteTimer(VOTE_SECONDS);
+    this.broadcastLobby();
+  }
+
+  cancelVotingIfEmpty() {
+    if ((this.state === 'voting' || this.state === 'subvoting') && this.players.size < 2) {
+      clearTimeout(this.voteTimer);
+      this.state = 'lobby';
+      this.voteEndsAt = null;
+      this.votes = {};
+      this.broadcastLobby();
+    }
+  }
+
+  // 1.ª ronda: mapa e modo. 2.ª ronda: os sub-modos do modo que ganhou.
+  finishVoting() {
+    if (this.state === 'voting') {
+      this.mode = rules.tallyVotes(this.votes.mode, rules.MODE_KEYS, 'ffa');
+      this.map = rules.MODES[this.mode].map ||
+        rules.tallyVotes(this.votes.map, mapdata.STATIC_MAPS, randomPick(mapdata.STATIC_MAPS));
+      this.state = 'subvoting';
+      this.votes = {};
+      for (const key of rules.MODES[this.mode].subs) this.votes[key] = {};
+      this.setVoteTimer(SUBVOTE_SECONDS);
+      this.broadcastLobby();
+    } else if (this.state === 'subvoting') {
+      this.subs = {};
+      const defaults = rules.defaultSubs(this.mode);
+      for (const key of rules.MODES[this.mode].subs) {
+        const options = rules.SUBMODES[key].options.map(([v]) => v);
+        this.subs[key] = rules.tallyVotes(this.votes[key], options, defaults[key]);
       }
+      this.startMatch();
+    }
+  }
+
+  startMatch() {
+    clearTimeout(this.voteTimer);
+    this.state = 'playing';
+    this.voteEndsAt = null;
+    this.match = new rules.Match({
+      mode: this.mode,
+      subs: this.subs,
+      map: mapdata.getMapData(this.map),
+      players: [...this.players.values()].map(p => ({ id: p.id, name: p.name }))
+    });
+    const players = [...this.match.players.values()].map(mp => {
+      const p = this.players.get(mp.id);
+      const info = this.match.describePlayer(mp);
+      p.pos = { x: info.spawn.x, y: info.spawn.y, z: info.spawn.z };
+      p.rot = { y: info.spawn.yaw };
+      this.match.setPosition(p.id, p.pos.x, p.pos.y, p.pos.z);
+      return { ...info, avatar: p.avatar, weapon: p.weapon };
+    });
+    this.emit('match:start', {
+      map: this.map,
+      mode: this.mode,
+      subs: this.match.cfg.subs,
+      players,
+      state: this.match.publicState()
+    });
+    let ticks = 0;
+    clearInterval(this.loop);
+    this.loop = setInterval(() => {
+      if (!this.match || this.state !== 'playing') return;
+      this.dispatch(this.match.tick());
+      if (++ticks % 4 === 0 && this.state === 'playing') {
+        this.emit('match:event', { type: 'state', ...this.match.publicState() });
+      }
+    }, TICK_MS);
+  }
+
+  // Envia os eventos das regras: os pessoais só ao próprio, o resto à sala.
+  dispatch(events) {
+    let end = null;
+    for (const ev of events) {
+      if (ev.type === 'end') end = ev;
+      else if (ev.to) io.to(ev.to).emit('match:event', ev);
+      else this.emit('match:event', ev);
+    }
+    if (end) this.endMatch(end);
+  }
+
+  endMatch(end) {
+    if (this.state !== 'playing') return;
+    this.state = 'ended';
+    clearInterval(this.loop);
+    this.emit('match:event', { type: 'state', ...this.match.publicState() });
+    this.emit('match:end', { reason: end.reason, winner: end.winner, scoreboard: end.scoreboard });
+    this.voteTimer = setTimeout(() => {
+      if (rooms.get(this.code) !== this) return;
+      this.state = 'lobby';
+      this.match = null;
+      this.votes = {};
+      this.broadcastLobby();
+      this.maybeStartVoting(); // com 2 ou mais na sala, começa logo nova votação
     }, 8000);
+  }
+
+  dispose() {
+    clearTimeout(this.voteTimer);
+    clearInterval(this.loop);
+    rooms.delete(this.code);
   }
 }
 
 function getOrNull(code) {
-  return rooms.get((code || '').toUpperCase()) || null;
+  return rooms.get(String(code || '').toUpperCase()) || null;
 }
 
 function removePlayerFromRoom(socket, room) {
-  if (!room) return;
+  if (!room || !room.players.has(socket.id)) return;
   room.players.delete(socket.id);
   socket.leave(room.code);
   if (room.players.size === 0) {
-    clearTimeout(room.voteTimer);
-    rooms.delete(room.code);
+    room.dispose();
     return;
   }
-  if (room.hostId === socket.id) {
-    room.hostId = [...room.players.keys()][0];
-  }
+  if (room.hostId === socket.id) room.hostId = [...room.players.keys()][0];
+  for (const votes of Object.values(room.votes)) delete votes[socket.id];
+  io.to(room.code).emit('player:left', { id: socket.id });
+  if (room.state === 'playing' && room.match) room.dispatch(room.match.remove(socket.id));
   room.cancelVotingIfEmpty();
   room.broadcastLobby();
-  io.to(room.code).emit('player:left', { id: socket.id });
 }
 
 io.on('connection', socket => {
   let currentRoomCode = null;
-
-  socket.on('room:create', (payload = {}) => {
-    const code = (() => {
-      let c;
-      do { c = makeRoomCode(); } while (rooms.has(c));
-      return c;
-    })();
-    const room = new Room(code, socket.id, !!payload.isPublic);
-    rooms.set(code, room);
-    joinRoom(room, payload.name, payload.avatar);
+  const room = () => getOrNull(currentRoomCode);
+  // Sala com partida a decorrer onde este jogador está mesmo a jogar.
+  const playing = () => {
+    const r = room();
+    return r && r.state === 'playing' && r.match && r.match.players.has(socket.id) ? r : null;
+  };
+  // Um cliente com dados estragados nunca deita o servidor abaixo.
+  const on = (event, handler) => socket.on(event, data => {
+    try {
+      handler(data && typeof data === 'object' ? data : {});
+    } catch (err) {
+      console.error(`[LIMPEZES] erro em ${event}:`, err);
+    }
   });
 
-  socket.on('room:join', (payload = {}) => {
-    const room = getOrNull(payload.code);
-    if (!room) {
-      socket.emit('room:error', { message: 'Sala não encontrada. Verifica o código, chico.' });
-      return;
-    }
-    if (room.state === 'playing') {
-      socket.emit('room:error', { message: 'Partida já a decorrer nesta sala. Tenta outra.' });
-      return;
-    }
-    joinRoom(room, payload.name, payload.avatar);
+  function joinRoom(target, name, avatar) {
+    removePlayerFromRoom(socket, room()); // nunca em duas salas ao mesmo tempo
+    currentRoomCode = target.code;
+    socket.join(target.code);
+    target.players.set(socket.id, {
+      id: socket.id,
+      name: String(name || 'Jogador').slice(0, 16),
+      avatar: avatar && typeof avatar === 'object' ? avatar : {},
+      pos: { x: 0, y: 0, z: 0 },
+      rot: { y: 0 },
+      weapon: 'spray_limpa_vidros'
+    });
+    socket.emit('room:joined', { code: target.code, you: socket.id, hostId: target.hostId });
+    target.broadcastLobby();
+    target.maybeStartVoting();
+  }
+
+  on('room:create', data => {
+    let code;
+    do { code = makeRoomCode(); } while (rooms.has(code));
+    const created = new Room(code, socket.id, !!data.isPublic);
+    rooms.set(code, created);
+    joinRoom(created, data.name, data.avatar);
   });
 
-  socket.on('room:list', () => {
-    const list = [...rooms.values()]
+  on('room:join', data => {
+    const target = getOrNull(data.code);
+    const error = message => socket.emit('room:error', { message });
+    if (!target) return error('Sala não encontrada. Verifica o código, chico.');
+    if (target.state === 'playing') return error('Partida já a decorrer nesta sala. Tenta outra.');
+    if (target.players.size >= MAX_PLAYERS) return error('Sala cheia. Demasiada limpeza para uma casa de banho só.');
+    joinRoom(target, data.name, data.avatar);
+  });
+
+  on('room:list', () => {
+    socket.emit('room:list', [...rooms.values()]
       .filter(r => r.isPublic && r.state !== 'playing')
-      .map(r => r.publicSummary());
-    socket.emit('room:list', list);
+      .map(r => r.publicSummary()));
   });
 
-  socket.on('room:leave', () => {
-    const room = getOrNull(currentRoomCode);
-    removePlayerFromRoom(socket, room);
+  on('room:leave', () => {
+    removePlayerFromRoom(socket, room());
     currentRoomCode = null;
   });
 
-  socket.on('solo:start', () => {
-    socket.emit('solo:ready');
+  on('vote:cast', data => {
+    const r = room();
+    if (r && r.players.has(socket.id)) r.castVote(socket.id, String(data.category), String(data.value));
   });
 
-  function joinRoom(room, name, avatar) {
-    currentRoomCode = room.code;
-    socket.join(room.code);
-    room.players.set(socket.id, {
-      id: socket.id,
-      name: (name || 'Jogador').slice(0, 16),
-      avatar: avatar || {},
-      pos: { x: 0, y: 1, z: 0 },
-      rot: { y: 0 },
-      health: WEAPON_BASE_HEALTH,
-      alive: true,
-      team: 'ffa',
-      kills: 0,
-      deaths: 0,
-      weapon: 'spray_limpa_vidros',
-      isBoss: false
-    });
-    socket.emit('room:joined', {
-      code: room.code,
-      you: socket.id,
-      hostId: room.hostId
-    });
-    room.broadcastLobby();
-    room.maybeStartVoting();
-  }
-
-  socket.on('vote:cast', ({ category, value }) => {
-    const room = getOrNull(currentRoomCode);
-    if (!room || room.state !== 'voting') return;
-    if (category === 'map' && MAPS.includes(value)) room.votes.map[socket.id] = value;
-    if (category === 'mode' && MODES.includes(value)) room.votes.mode[socket.id] = value;
-    io.to(room.code).emit('vote:update', { map: room.votes.map, mode: room.votes.mode });
-  });
-
-  socket.on('player:update', state => {
-    const room = getOrNull(currentRoomCode);
-    if (!room || room.state !== 'playing') return;
-    const p = room.players.get(socket.id);
-    if (!p || !p.alive) return;
-    if (state.pos) p.pos = state.pos;
-    if (state.rot) p.rot = state.rot;
-    if (state.weapon) p.weapon = state.weapon;
-    socket.to(room.code).emit('player:state', {
-      id: socket.id,
-      pos: p.pos,
-      rot: p.rot,
-      weapon: p.weapon,
-      anim: state.anim || 'idle'
-    });
-  });
-
-  socket.on('shot:fired', data => {
-    const room = getOrNull(currentRoomCode);
-    if (!room || room.state !== 'playing') return;
-    socket.to(room.code).emit('shot:fired', { id: socket.id, ...data });
-  });
-
-  socket.on('grenade:thrown', data => {
-    const room = getOrNull(currentRoomCode);
-    if (!room || room.state !== 'playing') return;
-    socket.to(room.code).emit('grenade:thrown', { id: socket.id, ...data });
-  });
-
-  socket.on('player:hit', ({ targetId, damage, weapon, headshot }) => {
-    const room = getOrNull(currentRoomCode);
-    if (!room || room.state !== 'playing') return;
-    const attacker = room.players.get(socket.id);
-    const target = room.players.get(targetId);
-    if (!attacker || !target || !target.alive) return;
-    if (attacker.team !== 'ffa' && attacker.team === target.team) return; // sem fogo amigo
-
-    const dmg = Math.max(1, Math.min(100, Number(damage) || 10));
-    target.health = Math.max(0, target.health - dmg);
-    io.to(room.code).emit('player:damaged', { id: targetId, health: target.health, by: socket.id });
-
-    if (target.health <= 0) {
-      handleElimination(room, attacker, target, weapon, !!headshot);
+  on('player:update', data => {
+    const r = playing();
+    if (!r) return;
+    const p = r.players.get(socket.id);
+    const me = r.match.players.get(socket.id);
+    if (!me.alive) return;
+    if (data.pos) {
+      p.pos = { x: finite(data.pos.x), y: finite(data.pos.y), z: finite(data.pos.z) };
+      r.match.setPosition(socket.id, p.pos.x, p.pos.y, p.pos.z);
     }
+    if (data.rot) p.rot = { y: finite(data.rot.y) };
+    if (data.weapon) p.weapon = String(data.weapon);
+    socket.to(r.code).emit('player:state', {
+      id: socket.id, pos: p.pos, rot: p.rot, weapon: p.weapon, anim: String(data.anim || 'idle')
+    });
+  });
+
+  on('shot:fired', data => {
+    const r = playing();
+    if (r) socket.to(r.code).emit('shot:fired', { ...data, id: socket.id });
+  });
+
+  on('grenade:thrown', data => {
+    const r = playing();
+    if (r) socket.to(r.code).emit('grenade:thrown', { ...data, id: socket.id });
+  });
+
+  on('player:hit', data => {
+    const r = playing();
+    if (!r) return;
+    r.dispatch(r.match.hit(socket.id, String(data.targetId), data.damage,
+      { weapon: String(data.weapon), headshot: !!data.headshot, knock: data.knock }));
+  });
+
+  on('player:fell', () => {
+    const r = playing();
+    if (r && r.match.map.voidY !== undefined) r.dispatch(r.match.fall(socket.id));
+  });
+
+  on('juice:hit', data => {
+    const r = playing();
+    if (r) r.dispatch(r.match.hitJuice(socket.id, String(data.team), data.damage));
+  });
+
+  on('block:place', data => {
+    const r = playing();
+    if (r) r.dispatch(r.match.placeBlock(socket.id, data));
+  });
+
+  on('block:hit', data => {
+    const r = playing();
+    if (r) r.dispatch(r.match.hitBlock(socket.id, data, data.damage));
+  });
+
+  on('shop:buy', data => {
+    const r = playing();
+    if (r) r.dispatch(r.match.buy(socket.id, String(data.item)));
   });
 
   socket.on('chat:message', text => {
-    const room = getOrNull(currentRoomCode);
-    if (!room) return;
-    const p = room.players.get(socket.id);
-    if (!p) return;
-    io.to(room.code).emit('chat:message', { name: p.name, text: String(text).slice(0, 140) });
+    const r = room();
+    const p = r && r.players.get(socket.id);
+    if (p) io.to(r.code).emit('chat:message', { name: p.name, text: String(text).slice(0, 140) });
   });
 
-  socket.on('disconnect', () => {
-    const room = getOrNull(currentRoomCode);
-    removePlayerFromRoom(socket, room);
-  });
+  socket.on('disconnect', () => removePlayerFromRoom(socket, room()));
 });
 
-function handleElimination(room, attacker, target, weapon, headshot) {
-  target.alive = false;
-  target.deaths++;
-  attacker.kills++;
-
-  const verbs = ['desinfetou', 'esfregou', 'deu polimento a', 'passou a esfregona em', 'borrifou', 'eliminou a sujidade de'];
-  const feedLine = `${attacker.name} ${randomPick(verbs)} ${target.name}${headshot ? ' 🎯 na cabeça' : ''}`;
-  io.to(room.code).emit('kill:feed', { line: feedLine, attackerId: attacker.id, targetId: target.id, weapon, headshot });
-
-  if (room.mode === 'infeccao') {
-    // vítima passa para os infetados, a menos que o atacante também já seja infetado (fogo amigo infetado->limpo é raro aqui)
-    if (!room.infectedIds.has(target.id)) {
-      room.infectedIds.add(target.id);
-      target.team = 'infetados';
-      target.weapon = 'martelo_esfregona';
-    }
-  }
-
-  if (room.mode === 'juggernaut' && target.id === room.juggernautId) {
-    // chefe caiu: termina a ronda, limpadores venceram
-    room.endMatch('Equipa de Limpeza eliminou o Chefe da Sujidade!');
-    return;
-  }
-
-  // Respawn
-  setTimeout(() => {
-    if (!rooms.has(room.code) || room.state !== 'playing') return;
-    const p = room.players.get(target.id);
-    if (!p) return;
-    p.alive = true;
-    p.health = p.isBoss ? JUGGERNAUT_HEALTH : WEAPON_BASE_HEALTH;
-    io.to(room.code).emit('player:respawn', room.serializePlayer(target.id));
-  }, RESPAWN_MS);
-
-  checkWinConditions(room);
-}
-
-function checkWinConditions(room) {
-  if (room.mode === 'infeccao') {
-    const alive = [...room.players.values()];
-    const cleanLeft = alive.filter(p => !room.infectedIds.has(p.id));
-    if (cleanLeft.length === 0 && alive.length > 0) {
-      room.endMatch('Os Infetados venceram! Ninguém ficou limpo.');
-    }
-    return;
-  }
-
-  const limit = KILL_LIMIT[room.mode] || 20;
-  if (room.mode === 'tdm' || room.mode === 'ffa4') {
-    const teamScores = {};
-    for (const p of room.players.values()) {
-      teamScores[p.team] = (teamScores[p.team] || 0) + p.kills;
-    }
-    for (const [team, score] of Object.entries(teamScores)) {
-      if (score >= limit) {
-        room.endMatch(`Equipa ${team} atingiu o limite de eliminações!`);
-        return;
-      }
-    }
-  } else {
-    for (const p of room.players.values()) {
-      if (p.kills >= limit) {
-        room.endMatch(`${p.name} dominou a limpeza com ${p.kills} eliminações!`);
-        return;
-      }
-    }
-  }
-}
-
-server.listen(PORT, () => {
-  console.log(`[LIMPEZES] Servidor a brilhar na porta ${PORT} - cheira a lixívia fresca.`);
+Promise.all([import('./public/js/rules.mjs'), import('./public/js/mapdata.mjs')]).then(([r, m]) => {
+  rules = r;
+  mapdata = m;
+  server.listen(PORT, () => {
+    console.log(`[LIMPEZES] Servidor a brilhar na porta ${PORT} - cheira a lixívia fresca.`);
+  });
+}).catch(err => {
+  console.error('[LIMPEZES] não arrancou:', err);
+  process.exit(1);
 });
