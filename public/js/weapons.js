@@ -95,6 +95,12 @@ export const WEAPONS = {
     key: 'vassoura_katana', name: 'Vassoura Katana', slot: 9,
     type: 'melee', damage: 40, fireRateMs: 360, auto: false,
     ammo: Infinity, reserve: Infinity, reloadMs: 0, range: 3.1
+  },
+  // Só existe no JuiceWars: constrói pontes e muros em vez de disparar.
+  blocos: {
+    key: 'blocos', name: 'Blocos de Esponja', slot: 0,
+    type: 'build', damage: 0, fireRateMs: 140, auto: true,
+    ammo: Infinity, reserve: Infinity, reloadMs: 0, range: 5.5
   }
 };
 
@@ -176,7 +182,7 @@ function addArm(group, hand, elbow, sleeveColor) {
  * direção para onde a câmara olha) e +Z fica do lado do jogador.
  * Se `sleeveColor` for dado, junta os braços e luvas do jogador.
  */
-export function buildWeaponModel(weaponKey, skinKey, sleeveColor) {
+export function buildWeaponModel(weaponKey, skinKey, sleeveColor, tint = 0xffe27a) {
   const skin = WEAPON_SKINS[skinKey] || WEAPON_SKINS.padrao;
   const group = new THREE.Group();
   const c = skin.color;
@@ -344,6 +350,18 @@ export function buildWeaponModel(weaponKey, skinKey, sleeveColor) {
       muzzle.position.set(0, 0.45, -0.05);
       rightHand = [0, -0.22, 0];
       leftHand = [0, -0.31, 0];
+      break;
+    }
+    case 'blocos': {
+      // Cubo de esponja na cor da equipa, com os poros mais escuros
+      const dots = new THREE.Color(tint).multiplyScalar(0.6).getHex();
+      part(group, 0.19, 0.19, 0.19, tint, 0, 0.02, -0.02);
+      for (const [x, y] of [[-0.05, 0.05], [0.04, 0.02], [-0.02, -0.04], [0.06, -0.05], [0.05, 0.08]]) {
+        part(group, 0.028, 0.028, 0.006, dots, x, y + 0.02, 0.078);
+        part(group, 0.028, 0.006, 0.028, dots, x, 0.118, y - 0.02);
+      }
+      muzzle.position.set(0, 0.02, -0.14);
+      rightHand = [0.02, -0.1, 0.04];
       break;
     }
     default: {

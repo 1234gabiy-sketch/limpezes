@@ -1,464 +1,319 @@
-// Geração procedimental dos 3 mapas pixelados, com texturas NearestFilter (sem blur).
+// Desenha em 3D os mapas descritos em mapdata.mjs. Para mapas grandes andarem
+// fluidos, as caixas do mesmo material juntam-se numa só malha.
 import * as THREE from 'three';
+import { getMapData, mapLabel, STATIC_MAPS } from './mapdata.mjs';
+import { MAP_TEXTURES, pixelTexture, noisy, planks } from './textures.js';
+import { TEAM_IDS, TEAM_INFO } from './rules.mjs';
 
-function pixelTexture(drawFn, size = 16) {
-  const canvas = document.createElement('canvas');
-  canvas.width = size; canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  drawFn(ctx, size);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
+export function getMapLabel(key) { return mapLabel(key); }
+export function listMaps() { return STATIC_MAPS.map(key => ({ key, label: mapLabel(key) })); }
 
-function checker(c1, c2) {
-  return pixelTexture((ctx, s) => {
-    ctx.fillStyle = c1; ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = c2;
-    ctx.fillRect(0, 0, s / 2, s / 2);
-    ctx.fillRect(s / 2, s / 2, s / 2, s / 2);
-  });
-}
-
-function noisy(base, dark, light) {
-  return pixelTexture((ctx, s) => {
-    ctx.fillStyle = base; ctx.fillRect(0, 0, s, s);
-    for (let i = 0; i < s * s * 0.25; i++) {
-      ctx.fillStyle = Math.random() > 0.5 ? dark : light;
-      ctx.fillRect(Math.floor(Math.random() * s), Math.floor(Math.random() * s), 1, 1);
-    }
-  });
-}
-
-// Texturas pixel art de verdade (desenhadas com o conector Pixelwright, não
-// placeholders proceduais): cada grelha é 16x16, um carácter por pixel,
-// e "legend" mapeia o carácter para a cor hex. Isto substitui o checker de
-// 2 cores por padrões de azulejo/chão com grout, scuffs e chapa metálica -
-// continua tudo a renderizar como THREE.CanvasTexture (NearestFilter, 3D),
-// não é nenhum "asset" externo a descarregar.
-function tileTexture(rows, legend) {
-  return pixelTexture((ctx, s) => {
-    for (let y = 0; y < rows.length; y++) {
-      const row = rows[y];
-      for (let x = 0; x < row.length; x++) {
-        const hex = legend[row[x]];
-        if (!hex) continue;
-        ctx.fillStyle = hex;
-        ctx.fillRect(x, y, 1, 1);
-      }
-    }
-  }, rows.length);
-}
-
-// --- Casa de Banho Gigante: azulejo cerâmico com grout ---
-const CASA_BANHO_LEGEND = { C: '#729ca6', D: '#9fd3d8', E: '#cefdfb', V: '#2e5464', y: '#2e86de' };
-const CASA_BANHO_FLOOR = [
-  'VVVVVVVVVVVVVVVV', 'VEEEEEEEVEEEEEEE', 'VDDDDDDDVDDDDDDD', 'VDDDDDDDVDDDDDDD',
-  'VDDDDDDDVDDDDDDD', 'VDDDDDDDVDDDDDDD', 'VDDDDDDDVDDDDDDD', 'VCCCCCCCVCCCCCCC',
-  'VVVVVVVVVVVVVVVV', 'VEEEEEEEVEEEEEEE', 'VDDDDDDDVDDDDDDD', 'VDDDDDDDVDDDDDDD',
-  'VDDDDDDDVDDDDDDD', 'VDDDDDDDVDDDDDDD', 'VDDDDDDDVDDDDDDD', 'VCCCCCCCVCCCCCCC'
-];
-const CASA_BANHO_WALL = [
-  'yyyyyyyyyyyyyyyy', 'yEEEEEEEEEEEEEEy', 'yDDDDDDDDDDDDDDy', 'yDDDDDDDDDDDDDDy',
-  'yDDDDDDDDDDDDDDy', 'yDDDDDDDDDDDDDDy', 'yDDDDDDDDDDDDDDy', 'yCCCCCCCCCCCCCCy',
-  'yyyyyyyyyyyyyyyy', 'yEEEEEEEEEEEEEEy', 'yDDDDDDDDDDDDDDy', 'yDDDDDDDDDDDDDDy',
-  'yDDDDDDDDDDDDDDy', 'yDDDDDDDDDDDDDDy', 'yDDDDDDDDDDDDDDy', 'yyyyyyyyyyyyyyyy'
-];
-
-// --- Supermercado Escorregadio: linóleo com manchas + painel bege ---
-const SUPERMERCADO_LEGEND = { F: '#6e5f47', H: '#cfc79f', I: '#fcf2cf', J: '#615647', K: '#918773', L: '#c2bca2', M: '#f8f2da' };
-const SUPERMERCADO_FLOOR = [
-  'HHHHHHHHHHHHHHHH', 'HHHHHHHHHHHHHHHH', 'HHFFFHHHHHHHHHHH', 'HHFFFHHHHHHHHHHH',
-  'HHHHHHHHHHHHHHHH', 'HHHHHHHHHHIIIHHH', 'HHHHHHHHHHIIIHHH', 'HHHHHHHHHHHHHHHH',
-  'HHHHHHHHHHHHHHHH', 'HHHHHHFFFHHHHHHH', 'HHHHHHFFFHHHHHHH', 'HHHHHHHHHHHHHHHH',
-  'HIIIHHHHHHHHHHHH', 'HIIIHHHHHHHHHHHH', 'HHHHHHHHHHHHHHHH', 'HHHHHHHHHHHHHHHH'
-];
-const SUPERMERCADO_WALL = [
-  'JJJJJJJJJJJJJJJJ', 'JMMMMMMMMMMMMMMJ', 'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ',
-  'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ',
-  'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ',
-  'JLLLLLLLLLLLLLLJ', 'JLLLLLLLLLLLLLLJ', 'JKKKKKKKKKKKKKKJ', 'JJJJJJJJJJJJJJJJ'
-];
-
-// --- Cozinha Industrial: chapa de aço diamantada + azulejo de parede ---
-const COZINHA_LEGEND = { B: '#7d8888', H: '#aebcbc', S: '#4e5858', V: '#2e5464', C: '#646e6e', D: '#94a1a1', E: '#c7d6d6' };
-const COZINHA_FLOOR = [
-  'BHBSBHBSBHBSBHBS', 'HHSBHHSBHHSBHHSB', 'BSBHBSBHBSBHBSBH', 'SBHHSBHHSBHHSBHH',
-  'BHBSBHBSBHBSBHBS', 'HHSBHHSBHHSBHHSB', 'BSBHBSBHBSBHBSBH', 'SBHHSBHHSBHHSBHH',
-  'BHBSBHBSBHBSBHBS', 'HHSBHHSBHHSBHHSB', 'BSBHBSBHBSBHBSBH', 'SBHHSBHHSBHHSBHH',
-  'BHBSBHBSBHBSBHBS', 'HHSBHHSBHHSBHHSB', 'BSBHBSBHBSBHBSBH', 'SBHHSBHHSBHHSBHH'
-];
-const COZINHA_WALL = [
-  'VVVVVVVVVVVVVVVV', 'VEEEEEEEVDDDDDDD', 'VEEEEEEEVDDDDDDD', 'VEEEEEEEVDDDDDDD',
-  'VEEEEEEEVDDDDDDD', 'VEEEEEEEVDDDDDDD', 'VEEEEEEEVDDDDDDD', 'VCCCCCCCVCCCCCCC',
-  'VVVVVVVVVVVVVVVV', 'VDDDDDDDVEEEEEEE', 'VDDDDDDDVEEEEEEE', 'VDDDDDDDVEEEEEEE',
-  'VDDDDDDDVEEEEEEE', 'VDDDDDDDVEEEEEEE', 'VDDDDDDDVEEEEEEE', 'VCCCCCCCVCCCCCCC'
-];
-
-const MAP_DEFS = {
-  casa_banho: {
-    label: 'Casa de Banho Gigante',
-    floorTex: () => tileTexture(CASA_BANHO_FLOOR, CASA_BANHO_LEGEND),
-    wallTex: () => tileTexture(CASA_BANHO_WALL, CASA_BANHO_LEGEND),
-    ceilTex: () => tileTexture(CASA_BANHO_FLOOR, CASA_BANHO_LEGEND),
-    fog: 0xcdeef0,
-    accent: 0x2e86de,
-    size: 42,
-    layout: 'rooms',
-    shopZone: { x: 17, z: -17, radius: 3 }
-  },
-  supermercado: {
-    label: 'Supermercado Escorregadio',
-    floorTex: () => tileTexture(SUPERMERCADO_FLOOR, SUPERMERCADO_LEGEND),
-    wallTex: () => tileTexture(SUPERMERCADO_WALL, SUPERMERCADO_LEGEND),
-    ceilTex: () => checker('#f2f0df', '#e4e0c8'),
-    fog: 0xe4e0c8,
-    accent: 0xff8f1f,
-    size: 48,
-    layout: 'aisles',
-    shopZone: { x: 20, z: 8, radius: 2.2 }
-  },
-  cozinha: {
-    label: 'Cozinha Industrial',
-    floorTex: () => tileTexture(COZINHA_FLOOR, COZINHA_LEGEND),
-    wallTex: () => tileTexture(COZINHA_WALL, COZINHA_LEGEND),
-    ceilTex: () => noisy('#9aa6a6', '#828e8e', '#b2bebe'),
-    fog: 0xb9c6c6,
-    accent: 0xd7263d,
-    size: 44,
-    layout: 'grid',
-    shopZone: { x: 0, z: 0, radius: 3.5 }
+// Junta caixas numa só geometria. O UV vem das medidas no mundo, por isso a
+// textura repete-se igual em paredes de qualquer tamanho.
+function boxesGeometry(boxes, uvScale) {
+  const pos = [], nor = [], uv = [], idx = [];
+  const face = (verts, n, uvs) => {
+    const start = pos.length / 3;
+    verts.forEach(v => { pos.push(...v); nor.push(...n); });
+    uvs.forEach(([u, v]) => uv.push(u * uvScale, v * uvScale));
+    idx.push(start, start + 1, start + 2, start, start + 2, start + 3);
+  };
+  for (const { x0, x1, y0, y1, z0, z1 } of boxes) {
+    face([[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]], [1, 0, 0], [[-z1, y0], [-z0, y0], [-z0, y1], [-z1, y1]]);
+    face([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], [-1, 0, 0], [[z0, y0], [z1, y0], [z1, y1], [z0, y1]]);
+    face([[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]], [0, 1, 0], [[x0, -z1], [x1, -z1], [x1, -z0], [x0, -z0]]);
+    face([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [0, -1, 0], [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]);
+    face([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0, 0, 1], [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+    face([[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]], [0, 0, -1], [[-x1, y0], [-x0, y0], [-x0, y1], [-x1, y1]]);
   }
-};
-
-export function getMapLabel(key) {
-  return (MAP_DEFS[key] || MAP_DEFS.casa_banho).label;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  return geo;
 }
 
-export function listMaps() {
-  return Object.entries(MAP_DEFS).map(([key, v]) => ({ key, label: v.label }));
+const lambert = (color, extra) => new THREE.MeshLambertMaterial({ color, ...(extra || {}) });
+
+function makeMaterial(name, data) {
+  const team = /^(team|floor|island)(\d)$/.exec(name);
+  if (team) {
+    const color = new THREE.Color(TEAM_INFO[TEAM_IDS[Number(team[2])]].color);
+    if (team[1] === 'team') return lambert(color, { emissive: color.clone().multiplyScalar(0.22) });
+    if (team[1] === 'floor') return lambert(color, { transparent: true, opacity: 0.32, depthWrite: false });
+    return lambert(new THREE.Color(0x84c46a).lerp(color, 0.55));
+  }
+  const textures = MAP_TEXTURES[data.key];
+  switch (name) {
+    case 'wall': return lambert(0xffffff, { map: textures.wall() });
+    case 'stall': return lambert(0x8fc3d6);
+    case 'steel': return lambert(0x93a0a2, { map: noisy('#c9d2d2', '#b4bfbf', '#dde5e5') });
+    case 'crate': return lambert(0xffffff, { map: planks() });
+    case 'counter': return lambert(0xd9c9a8);
+    case 'porcelain': return lambert(0xf4f8f8, { emissive: 0x141818 });
+    case 'mirror': return lambert(0xbfe9ff, { emissive: 0x24485a });
+    case 'water': return lambert(0x4fc3ff, { transparent: true, opacity: 0.5, depthWrite: false });
+    case 'accent': return lambert(data.accent);
+    case 'metal': return lambert(0x9aa6ad);
+    case 'shelfBlock': return lambert(0xc2a774);
+    case 'product0': return lambert(0xd7263d);
+    case 'product1': return lambert(0x2e86de);
+    case 'product2': return lambert(0xf4c430);
+    case 'product3': return lambert(0x2fae5a);
+    case 'fridge': return lambert(0xeaf3f5, { emissive: 0x1a2426 });
+    case 'lamp': return new THREE.MeshBasicMaterial({ color: 0xffffff });
+    case 'islandCenter': return lambert(0xdcc36a);
+    case 'islandStep': return lambert(0x8cc96a);
+    case 'dirt': return lambert(0xffffff, { map: noisy('#8a6a45', '#6f5335', '#a5835a') });
+    case 'gold': return lambert(0xffd700, { emissive: 0x665000 });
+    default: return lambert(0x999999);
+  }
 }
 
-// Constrói o balcão/vendedor e o anel no chão que marca a zona segura da loja
-// (só usado no modo Solo). É tudo em cubos, para combinar com o resto do jogo.
-function buildShopStall(scene, zone) {
+// Junta peças soltas (cilindros, esferas, caixas) numa malha por material.
+function mergePieces(pieces) {
+  const byMaterial = new Map();
+  for (const { geo, mat, pos = [0, 0, 0], rot = [0, 0, 0], scale = [1, 1, 1] } of pieces) {
+    const g = geo.index ? geo.toNonIndexed() : geo.clone();
+    g.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(...pos),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(...rot)), new THREE.Vector3(...scale)));
+    if (!byMaterial.has(mat)) byMaterial.set(mat, []);
+    byMaterial.get(mat).push(g);
+  }
   const group = new THREE.Group();
-  group.position.set(zone.x, 0, zone.z);
-
-  const counter = new THREE.Mesh(
-    new THREE.BoxGeometry(2.2, 1.1, 0.9),
-    new THREE.MeshLambertMaterial({ color: 0x3a6b4f })
-  );
-  counter.position.set(0, 0.55, 0);
-  group.add(counter);
-
-  const sign = new THREE.Mesh(
-    new THREE.BoxGeometry(1.6, 0.5, 0.1),
-    new THREE.MeshLambertMaterial({ color: 0xf4c430, emissive: 0x332200 })
-  );
-  sign.position.set(0, 2.1, 0);
-  group.add(sign);
-
-  const post = new THREE.Mesh(
-    new THREE.BoxGeometry(0.12, 1.1, 0.12),
-    new THREE.MeshLambertMaterial({ color: 0x5a4632 })
-  );
-  post.position.set(0, 1.5, 0);
-  group.add(post);
-
-  // Anel luminoso no chão a marcar os limites da zona segura.
-  const ringGeo = new THREE.RingGeometry(zone.radius - 0.12, zone.radius, 48);
-  ringGeo.rotateX(-Math.PI / 2);
-  const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
-    color: 0x3dffa0, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false
-  }));
-  ring.position.set(0, 0.03, 0);
-  group.add(ring);
-
-  const fillGeo = new THREE.CircleGeometry(zone.radius, 48);
-  fillGeo.rotateX(-Math.PI / 2);
-  const fill = new THREE.Mesh(fillGeo, new THREE.MeshBasicMaterial({
-    color: 0x3dffa0, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false
-  }));
-  fill.position.set(0, 0.02, 0);
-  group.add(fill);
-
-  scene.add(group);
+  for (const [mat, list] of byMaterial) {
+    const merged = new THREE.BufferGeometry();
+    for (const name of ['position', 'normal', 'uv']) {
+      const size = list[0].attributes[name].itemSize;
+      const data = new Float32Array(list.reduce((n, g) => n + g.attributes[name].array.length, 0));
+      let offset = 0;
+      for (const g of list) { data.set(g.attributes[name].array, offset); offset += g.attributes[name].array.length; }
+      merged.setAttribute(name, new THREE.BufferAttribute(data, size));
+    }
+    group.add(new THREE.Mesh(merged, mat));
+  }
   return group;
 }
 
-// --- Props "a sério" desenhados e validados no conector Everything_3D (CAD
-// paramétrico, não é Meshy nem engine 2D): a geometria em si (pedestal +
-// esfera achatada da sanita, postes/tábuas/latas da prateleira, corpo +
-// queimadores do fogão) foi modelada em OpenSCAD lá fora, o conector
-// confirmou superfície fechada/volume válido/malha sem erros para as 3
-// peças, e aqui está traduzida 1:1 para as mesmas primitivas em Three.js
-// (o Everything_3D não devolve bytes de malha através da chamada da
-// ferramenta, só um link; por isso não há um .glb para "importar" - a
-// geometria validada é escrita diretamente, sem precisar de descarregar
-// nada de fora).
+const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+const cyl = (top, bottom, h, seg = 14) => new THREE.CylinderGeometry(top, bottom, h, seg);
+const ball = (r, w = 16, h = 12) => new THREE.SphereGeometry(r, w, h);
 
-function buildSanitaGigante(scene, walls, cx, cz) {
-  const g = new THREE.Group();
-  const matBody = new THREE.MeshLambertMaterial({ color: 0xf2f5f5 });
-  const matTank = new THREE.MeshLambertMaterial({ color: 0xe3ebeb });
-  const matBtn = new THREE.MeshLambertMaterial({ color: 0x9fb8b8 });
-
-  const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.52, 0.45, 16), matBody);
-  pedestal.position.y = 0.225;
-  g.add(pedestal);
-
-  const bowl = new THREE.Mesh(new THREE.SphereGeometry(0.62, 16, 12), matBody);
-  bowl.scale.set(1, 1, 0.85);
-  bowl.position.y = 0.66;
-  g.add(bowl);
-
-  const lid = new THREE.Mesh(new THREE.SphereGeometry(0.65, 16, 12), matTank);
-  lid.scale.set(1, 0.3, 0.85);
-  lid.position.y = 1.1;
-  g.add(lid);
-
-  const cistern = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.0, 0.5), matTank);
-  cistern.position.set(0, 1.48, -0.75);
-  g.add(cistern);
-
-  const cisternLid = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.08, 0.6), matTank);
-  cisternLid.position.set(0, 2.0, -0.75);
-  g.add(cisternLid);
-
-  const button = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.05, 12), matBtn);
-  button.rotation.x = Math.PI / 2;
-  button.position.set(0, 1.98, -1.06);
-  g.add(button);
-
-  g.position.set(cx, 0, cz);
-  g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  scene.add(g);
-  walls.push({
-    min: new THREE.Vector3(cx - 0.75, 0, cz - 1.3),
-    max: new THREE.Vector3(cx + 0.75, 2.05, cz + 0.75)
-  });
-}
-
-function buildPrateleiraMercado(scene, walls, cx, cz) {
-  const g = new THREE.Group();
-  const matPost = new THREE.MeshLambertMaterial({ color: 0x8a7752 });
-  const matShelf = new THREE.MeshLambertMaterial({ color: 0xb89f6e });
-  const canColors = [0xd7263d, 0x2e86de, 0xf4c430];
-  const W = 1.4, D = 0.5, H = 2.1;
-
-  for (const sx of [-W / 2 + 0.05, W / 2 - 0.05]) {
-    for (const sz of [-D / 2 + 0.05, D / 2 - 0.05]) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.05, H, 0.05), matPost);
-      post.position.set(sx, H / 2, sz);
-      g.add(post);
+// --- Móveis. A sanita, a prateleira e o fogão foram desenhados e validados no
+// conector Everything_3D (OpenSCAD) e traduzidos para as mesmas primitivas.
+const PROPS = {
+  toilet() {
+    const body = lambert(0xf2f5f5), tank = lambert(0xe3ebeb), button = lambert(0x9fb8b8);
+    return [
+      { geo: cyl(0.45, 0.52, 0.45, 16), mat: body, pos: [0, 0.225, 0] },
+      { geo: ball(0.62), mat: body, pos: [0, 0.66, 0], scale: [1, 1, 0.85] },
+      { geo: ball(0.65), mat: tank, pos: [0, 1.1, 0], scale: [1, 0.3, 0.85] },
+      { geo: box(1.1, 1.0, 0.5), mat: tank, pos: [0, 1.48, -0.75] },
+      { geo: box(1.2, 0.08, 0.6), mat: tank, pos: [0, 2.0, -0.75] },
+      { geo: cyl(0.08, 0.08, 0.05, 12), mat: button, pos: [0, 1.98, -1.06], rot: [Math.PI / 2, 0, 0] }
+    ];
+  },
+  shelf() {
+    const post = lambert(0x8a7752), shelf = lambert(0xb89f6e);
+    const cans = [0xd7263d, 0x2e86de, 0xf4c430].map(c => lambert(c));
+    const W = 1.4, D = 0.5, H = 2.1, pieces = [];
+    for (const x of [-W / 2 + 0.05, W / 2 - 0.05]) {
+      for (const z of [-D / 2 + 0.05, D / 2 - 0.05]) pieces.push({ geo: box(0.05, H, 0.05), mat: post, pos: [x, H / 2, z] });
     }
-  }
-
-  const shelfYs = [0.25, 0.85, 1.45, 1.95];
-  for (const y of shelfYs) {
-    const shelf = new THREE.Mesh(new THREE.BoxGeometry(W, 0.04, D), matShelf);
-    shelf.position.set(0, y, 0);
-    g.add(shelf);
-  }
-
-  shelfYs.slice(1).forEach((y, rowIdx) => {
-    const canMat = new THREE.MeshLambertMaterial({ color: canColors[rowIdx % canColors.length] });
-    const n = 6;
-    for (let i = 0; i < n; i++) {
-      const can = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.11, 10), canMat);
-      can.position.set(-W / 2 + (i + 0.5) * (W / n), y + 0.07, 0);
-      g.add(can);
-    }
-  });
-
-  g.position.set(cx, 0, cz);
-  g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  scene.add(g);
-  walls.push({
-    min: new THREE.Vector3(cx - W / 2, 0, cz - D / 2),
-    max: new THREE.Vector3(cx + W / 2, H, cz + D / 2)
-  });
-}
-
-function buildFogaoIndustrial(scene, walls, cx, cz) {
-  const g = new THREE.Group();
-  const matBody = new THREE.MeshLambertMaterial({ color: 0x3a3f3f });
-  const matDoor = new THREE.MeshLambertMaterial({ color: 0x1d1f1f });
-  const matHandle = new THREE.MeshLambertMaterial({ color: 0xc7d6d6 });
-  const matBurner = new THREE.MeshLambertMaterial({ color: 0x4e5858 });
-  const matKnob = new THREE.MeshLambertMaterial({ color: 0xd7263d });
-  const W = 1.8, D = 1.3, H = 1.0;
-
-  const body = new THREE.Mesh(new THREE.BoxGeometry(W, H, D), matBody);
-  body.position.set(0, H / 2, 0);
-  g.add(body);
-
-  const door = new THREE.Mesh(new THREE.BoxGeometry(W * 0.55, H * 0.55, 0.03), matDoor);
-  door.position.set(0, H * 0.32, D / 2 + 0.015);
-  g.add(door);
-
-  const handle = new THREE.Mesh(new THREE.BoxGeometry(W * 0.45, 0.03, 0.04), matHandle);
-  handle.position.set(0, H * 0.32 + H * 0.2, D / 2 + 0.03);
-  g.add(handle);
-
-  for (const bx of [-W * 0.22, W * 0.22]) {
-    for (const bz of [-D * 0.22, D * 0.22]) {
-      const burner = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.015, 14), matBurner);
-      burner.position.set(bx, H + 0.01, bz);
-      g.add(burner);
-      const grate = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.02, 6, 14), matBurner);
-      grate.rotation.x = Math.PI / 2;
-      grate.position.set(bx, H + 0.03, bz);
-      g.add(grate);
-    }
-  }
-
-  [-0.3, -0.1, 0.1, 0.3].forEach((kx) => {
-    const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.03, 10), matKnob);
-    knob.rotation.z = Math.PI / 2;
-    knob.position.set(kx * W, H * 0.25, D / 2 + 0.02);
-    g.add(knob);
-  });
-
-  g.position.set(cx, 0, cz);
-  g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  scene.add(g);
-  walls.push({
-    min: new THREE.Vector3(cx - W / 2, 0, cz - D / 2),
-    max: new THREE.Vector3(cx + W / 2, H + 0.05, cz + D / 2)
-  });
-}
-
-/**
- * Constrói o mapa no scene e devolve
- * { walls: [{min,max}], spawnPoints: [Vector3], size, shopZone }
- * `opts.includeShop` (default false) liga o balcão/zona segura da loja -
- * só faz sentido no modo Solo, por isso o multijogador não o pede.
- */
-export function buildMap(scene, key, opts = {}) {
-  const def = MAP_DEFS[key] || MAP_DEFS.casa_banho;
-  const size = def.size;
-  const walls = [];
-  const wallMat = new THREE.MeshLambertMaterial({ map: def.wallTex() });
-  const floorMat = new THREE.MeshLambertMaterial({ map: def.floorTex() });
-  const ceilMat = new THREE.MeshLambertMaterial({ map: def.ceilTex(), side: THREE.BackSide });
-
-  floorMat.map.repeat.set(size / 2, size / 2);
-  ceilMat.map.repeat.set(size / 2, size / 2);
-
-  scene.fog = new THREE.Fog(def.fog, 18, 60);
-  scene.background = new THREE.Color(def.fog);
-
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(size, size), floorMat);
-  floor.rotation.x = -Math.PI / 2;
-  floor.receiveShadow = true;
-  scene.add(floor);
-
-  const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(size, size), ceilMat);
-  ceiling.rotation.x = Math.PI / 2;
-  ceiling.position.y = 6;
-  scene.add(ceiling);
-
-  function addWall(cx, cz, w, d, h = 6) {
-    const geo = new THREE.BoxGeometry(w, h, d);
-    wallMat.map.repeat.set(Math.max(1, w / 2), Math.max(1, h / 2));
-    const mesh = new THREE.Mesh(geo, wallMat.clone());
-    mesh.position.set(cx, h / 2, cz);
-    mesh.castShadow = true; mesh.receiveShadow = true;
-    scene.add(mesh);
-    walls.push({
-      min: new THREE.Vector3(cx - w / 2, 0, cz - d / 2),
-      max: new THREE.Vector3(cx + w / 2, h, cz + d / 2)
+    [0.25, 0.85, 1.45, 1.95].forEach((y, row) => {
+      pieces.push({ geo: box(W, 0.04, D), mat: shelf, pos: [0, y, 0] });
+      if (!row) return;
+      for (let i = 0; i < 6; i++) {
+        pieces.push({ geo: cyl(0.045, 0.045, 0.11, 8), mat: cans[(row - 1) % 3], pos: [-W / 2 + (i + 0.5) * (W / 6), y + 0.07, 0] });
+      }
     });
-  }
-
-  const half = size / 2;
-  // Perímetro exterior
-  addWall(0, -half, size, 1);
-  addWall(0, half, size, 1);
-  addWall(-half, 0, 1, size);
-  addWall(half, 0, 1, size);
-
-  const spawnPoints = [];
-  const accentMat = new THREE.MeshLambertMaterial({ color: def.accent });
-
-  function addProp(cx, cz, w, h, d, propMat) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), propMat || accentMat);
-    mesh.position.set(cx, h / 2, cz);
-    mesh.castShadow = true;
-    scene.add(mesh);
-    walls.push({
-      min: new THREE.Vector3(cx - w / 2, 0, cz - d / 2),
-      max: new THREE.Vector3(cx + w / 2, h, cz + d / 2)
-    });
-  }
-
-  if (def.layout === 'rooms') {
-    // Divisórias tipo cubículos de casa de banho gigante
-    addWall(-8, 0, 1, 20, 4.5);
-    addWall(8, 0, 1, 20, 4.5);
-    addWall(0, 10, 16, 1, 4.5);
-    addWall(0, -10, 16, 1, 4.5);
-    for (let i = -1; i <= 1; i++) buildSanitaGigante(scene, walls, i * 10, 14); // sanitas gigantes a sério
-    addProp(-14, -14, 4, 2.6, 2, accentMat);
-    addProp(14, -14, 4, 2.6, 2, accentMat);
-    // Nota: os pontos de spawn têm de ficar FORA das caixas de colisão acima
-    // (props e divisórias) — nunca em cima ou dentro delas, senão o jogador
-    // reaparece preso dentro de uma parede.
-    spawnPoints.push(
-      new THREE.Vector3(-14, 1.6, -8), new THREE.Vector3(14, 1.6, -8),
-      new THREE.Vector3(-14, 1.6, 14), new THREE.Vector3(14, 1.6, 14),
-      new THREE.Vector3(0, 1.6, 0), new THREE.Vector3(0, 1.6, 16), new THREE.Vector3(0, 1.6, -16), new THREE.Vector3(16,1.6,0)
-    );
-  } else if (def.layout === 'aisles') {
-    // Corredores de supermercado: prateleiras paralelas
-    for (let i = -2; i <= 2; i++) {
-      addProp(i * 7, 0, 1.4, 3.2, 26, accentMat);
-    }
-    addWall(0, 20, size - 4, 1, 4);
-    addWall(0, -20, size - 4, 1, 4);
-    buildPrateleiraMercado(scene, walls, -20, 8); // prateleira a sério, com latas
-    buildPrateleiraMercado(scene, walls, 20, -14);
-    // Pontos de spawn afastados das paredes internas (z=±20) e das prateleiras.
-    spawnPoints.push(
-      new THREE.Vector3(-20, 1.6, 16), new THREE.Vector3(20, 1.6, 16),
-      new THREE.Vector3(-20, 1.6, -16), new THREE.Vector3(20, 1.6, -16),
-      new THREE.Vector3(-20, 1.6, 0), new THREE.Vector3(20, 1.6, 0),
-      new THREE.Vector3(0, 1.6, 16), new THREE.Vector3(0, 1.6, -16)
-    );
-  } else {
-    // Grelha de ilhas de cozinha industrial
-    for (let gx = -1; gx <= 1; gx++) {
-      for (let gz = -1; gz <= 1; gz++) {
-        if (gx === 0 && gz === 0) continue;
-        if (gx === 0 && gz === 1) { buildFogaoIndustrial(scene, walls, gx * 14, gz * 14); continue; } // fogão a sério
-        addProp(gx * 14, gz * 14, 5, 2.4, 3, accentMat);
+    return pieces;
+  },
+  stove() {
+    const body = lambert(0x3a3f3f), door = lambert(0x1d1f1f), handle = lambert(0xc7d6d6);
+    const burner = lambert(0x4e5858), knob = lambert(0xd7263d);
+    const W = 1.8, D = 1.3, H = 1.0;
+    const pieces = [
+      { geo: box(W, H, D), mat: body, pos: [0, H / 2, 0] },
+      { geo: box(W * 0.55, H * 0.55, 0.03), mat: door, pos: [0, H * 0.32, D / 2 + 0.015] },
+      { geo: box(W * 0.45, 0.03, 0.04), mat: handle, pos: [0, H * 0.52, D / 2 + 0.03] }
+    ];
+    for (const x of [-W * 0.22, W * 0.22]) {
+      for (const z of [-D * 0.22, D * 0.22]) {
+        pieces.push({ geo: cyl(0.14, 0.14, 0.015), mat: burner, pos: [x, H + 0.01, z] });
+        pieces.push({ geo: new THREE.TorusGeometry(0.1, 0.02, 6, 14), mat: burner, pos: [x, H + 0.03, z], rot: [Math.PI / 2, 0, 0] });
       }
     }
-    spawnPoints.push(
-      new THREE.Vector3(-18, 1.6, -18), new THREE.Vector3(18, 1.6, -18),
-      new THREE.Vector3(-18, 1.6, 18), new THREE.Vector3(18, 1.6, 18),
-      new THREE.Vector3(0, 1.6, 18), new THREE.Vector3(0, 1.6, -18),
-      new THREE.Vector3(18, 1.6, 0), new THREE.Vector3(-18, 1.6, 0)
-    );
+    for (const x of [-0.3, -0.1, 0.1, 0.3]) {
+      pieces.push({ geo: cyl(0.03, 0.03, 0.03, 10), mat: knob, pos: [x * W, H * 0.25, D / 2 + 0.02], rot: [0, 0, Math.PI / 2] });
+    }
+    return pieces;
+  },
+  bottle() {
+    const liquid = lambert(0x35c4a0), cap = lambert(0xf4f9f9), label = lambert(0xffd400);
+    return [
+      { geo: cyl(0.66, 0.68, 1.6, 16), mat: liquid, pos: [0, 0.8, 0] },
+      { geo: cyl(0.3, 0.66, 0.35, 16), mat: liquid, pos: [0, 1.77, 0] },
+      { geo: cyl(0.685, 0.695, 0.6, 16), mat: label, pos: [0, 0.8, 0] },
+      { geo: cyl(0.28, 0.28, 0.2), mat: cap, pos: [0, 2.05, 0] },
+      { geo: cyl(0.1, 0.1, 0.3, 8), mat: cap, pos: [0, 2.3, 0] },
+      { geo: box(0.3, 0.14, 0.62), mat: cap, pos: [0, 2.5, 0.16] }
+    ];
+  },
+  rolls() {
+    const paper = lambert(0xfbfbfb, { emissive: 0x222222 }), core = lambert(0xb89b72);
+    const pieces = [];
+    for (const [x, y, z] of [[-0.45, 0.45, -0.4], [0.45, 0.45, -0.4], [0, 0.45, 0.42], [0, 1.35, 0]]) {
+      pieces.push({ geo: cyl(0.45, 0.45, 0.9, 16), mat: paper, pos: [x, y, z] });
+      pieces.push({ geo: cyl(0.16, 0.16, 0.92, 10), mat: core, pos: [x, y, z] });
+    }
+    pieces.push({ geo: box(0.5, 1.2, 0.02), mat: paper, pos: [0.2, 0.75, 0.88] });
+    return pieces;
+  },
+  duck() {
+    const yellow = lambert(0xffd83a, { emissive: 0x221800 }), orange = lambert(0xff8a1f), black = lambert(0x15181c);
+    const white = lambert(0xffffff);
+    return [
+      { geo: ball(1), mat: yellow, pos: [0, 0.75, -0.05], scale: [1.15, 0.75, 1.3] },
+      { geo: ball(0.6), mat: yellow, pos: [0, 1.62, 0.55] },
+      { geo: box(0.5, 0.16, 0.36), mat: orange, pos: [0, 1.56, 1.2] },
+      { geo: box(0.42, 0.08, 0.3), mat: orange, pos: [0, 1.43, 1.16] },
+      { geo: ball(0.11, 8, 6), mat: white, pos: [-0.26, 1.82, 1.02] },
+      { geo: ball(0.11, 8, 6), mat: white, pos: [0.26, 1.82, 1.02] },
+      { geo: ball(0.055, 8, 6), mat: black, pos: [-0.27, 1.82, 1.12] },
+      { geo: ball(0.055, 8, 6), mat: black, pos: [0.27, 1.82, 1.12] },
+      { geo: ball(0.55, 10, 8), mat: yellow, pos: [-1.0, 0.85, -0.2], scale: [0.35, 0.65, 1.2] },
+      { geo: ball(0.55, 10, 8), mat: yellow, pos: [1.0, 0.85, -0.2], scale: [0.35, 0.65, 1.2] },
+      { geo: cyl(0, 0.35, 0.6, 8), mat: yellow, pos: [0, 1.15, -1.25], rot: [-0.7, 0, 0] }
+    ];
+  },
+  pot() {
+    const steel = lambert(0x8b969c), rim = lambert(0xc7d6d6), dark = lambert(0x2f363a), soup = lambert(0xd7503d);
+    return [
+      { geo: cyl(1.28, 1.18, 1.6, 20), mat: steel, pos: [0, 0.8, 0] },
+      { geo: new THREE.TorusGeometry(1.28, 0.08, 6, 24), mat: rim, pos: [0, 1.6, 0], rot: [Math.PI / 2, 0, 0] },
+      { geo: cyl(1.2, 1.2, 0.04, 20), mat: soup, pos: [0, 1.6, 0] },
+      { geo: box(0.35, 0.2, 0.8), mat: dark, pos: [-1.42, 1.25, 0] },
+      { geo: box(0.35, 0.2, 0.8), mat: dark, pos: [1.42, 1.25, 0] },
+      { geo: box(0.12, 1.4, 0.12), mat: rim, pos: [0.35, 2.05, 0.2], rot: [0.25, 0, -0.35] }
+    ];
+  }
+};
+
+/**
+ * Constrói o mapa na cena. Devolve { data, group } (data = mapdata).
+ */
+export function buildMap(scene, key) {
+  const data = getMapData(key);
+  const group = new THREE.Group();
+  group.name = 'mapa';
+  const islands = data.voidY !== undefined;
+  const size = data.half * 2;
+
+  if (!islands) {
+    const textures = MAP_TEXTURES[data.key];
+    const floorTex = textures.floor();
+    const ceilTex = textures.ceil();
+    floorTex.repeat.set(size / 2, size / 2);
+    ceilTex.repeat.set(size / 4, size / 4);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(size, size), lambert(0xffffff, { map: floorTex }));
+    floor.rotation.x = -Math.PI / 2;
+    group.add(floor);
+    const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(size, size), lambert(0xffffff, { map: ceilTex }));
+    ceiling.rotation.x = Math.PI / 2;
+    ceiling.position.y = data.ceiling;
+    group.add(ceiling);
   }
 
-  // Luz ambiente + direcional suave (look pixel sem sombras duras demais)
-  scene.add(new THREE.AmbientLight(0xffffff, 0.75));
-  const dir = new THREE.DirectionalLight(0xffffff, 0.6);
-  dir.position.set(10, 20, 10);
-  scene.add(dir);
-
-  let shopZone = null;
-  if (opts.includeShop && def.shopZone) {
-    shopZone = { ...def.shopZone };
-    buildShopStall(scene, shopZone);
+  const byMaterial = new Map();
+  for (const part of data.parts) {
+    if (!byMaterial.has(part.mat)) byMaterial.set(part.mat, []);
+    byMaterial.get(part.mat).push(part);
+  }
+  for (const [name, boxes] of byMaterial) {
+    group.add(new THREE.Mesh(boxesGeometry(boxes, name === 'wall' ? 0.5 : 0.4), makeMaterial(name, data)));
   }
 
-  return { walls, spawnPoints, size, bounds: half - 1.2, shopZone };
+  // Cada tipo de móvel constrói-se uma vez e depois só se copia.
+  const templates = new Map();
+  for (const prop of data.props) {
+    if (!templates.has(prop.type)) templates.set(prop.type, mergePieces(PROPS[prop.type]()));
+    const copy = templates.get(prop.type).clone();
+    copy.position.set(prop.x, 0, prop.z);
+    copy.rotation.y = -prop.rot * Math.PI / 2;
+    copy.scale.setScalar(prop.scale);
+    group.add(copy);
+  }
+
+  if (islands) addClouds(group);
+
+  group.add(new THREE.AmbientLight(0xffffff, 0.75));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.65);
+  sun.position.set(12, 22, 8);
+  group.add(sun);
+  if (islands) group.add(new THREE.HemisphereLight(0xcfeaff, 0x6a5a40, 0.35));
+
+  scene.fog = new THREE.Fog(data.fog, islands ? 45 : 32, islands ? 160 : 112);
+  scene.background = new THREE.Color(data.fog);
+  scene.add(group);
+  return { data, group };
+}
+
+// Nuvens de sabão por baixo das ilhas, para se perceber a altura da queda.
+function addClouds(group) {
+  const boxes = [];
+  for (let i = 0; i < 90; i++) {
+    const a = i * 2.39996, r = 8 + (i % 17) * 5;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r, y = -16 - (i % 7) * 2;
+    const w = 6 + (i % 5) * 2;
+    boxes.push({ x0: x - w / 2, x1: x + w / 2, y0: y, y1: y + 1, z0: z - w / 3, z1: z + w / 3 });
+  }
+  group.add(new THREE.Mesh(boxesGeometry(boxes, 0.2),
+    new THREE.MeshBasicMaterial({ color: 0xf2fbff, transparent: true, opacity: 0.75 })));
+}
+
+// Bloco de esponja colocado por um jogador, na cor da equipa.
+const blockGeometry = new THREE.BoxGeometry(1, 1, 1);
+const blockMaterials = new Map();
+export function createBlockMesh(team) {
+  if (!blockMaterials.has(team)) {
+    const base = new THREE.Color((TEAM_INFO[team] && TEAM_INFO[team].color) || 0xffe27a);
+    const css = c => '#' + c.getHexString();
+    const texture = pixelTexture((ctx, s) => {
+      ctx.fillStyle = css(base); ctx.fillRect(0, 0, s, s);
+      ctx.fillStyle = css(base.clone().multiplyScalar(0.65));
+      for (const [x, y] of [[2, 2], [9, 3], [5, 7], [12, 9], [3, 12], [8, 13], [13, 4]]) ctx.fillRect(x, y, 2, 2);
+      ctx.fillRect(0, 0, s, 1); ctx.fillRect(0, 0, 1, s);
+      ctx.fillStyle = css(base.clone().lerp(new THREE.Color(0xffffff), 0.35));
+      ctx.fillRect(1, s - 1, s - 1, 1); ctx.fillRect(s - 1, 1, 1, s - 1);
+    });
+    blockMaterials.set(team, lambert(0xffffff, { map: texture }));
+  }
+  return new THREE.Mesh(blockGeometry, blockMaterials.get(team));
+}
+
+// Balcão do vendedor e anel da zona segura (loja do Solo).
+export function buildShopStall(scene, zone) {
+  const group = new THREE.Group();
+  group.position.set(zone.x, 0, zone.z);
+  const counter = new THREE.Mesh(box(2.2, 1.1, 0.9), lambert(0x3a6b4f));
+  counter.position.set(0, 0.55, -1.1);
+  const sign = new THREE.Mesh(box(1.6, 0.5, 0.1), lambert(0xf4c430, { emissive: 0x332200 }));
+  sign.position.set(0, 2.1, -1.1);
+  const post = new THREE.Mesh(box(0.12, 1.1, 0.12), lambert(0x5a4632));
+  post.position.set(0, 1.5, -1.1);
+  group.add(counter, sign, post);
+  const flat = (geo, opacity, y) => {
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+      color: 0x3dffa0, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false
+    }));
+    mesh.position.y = y;
+    group.add(mesh);
+  };
+  flat(new THREE.RingGeometry(zone.radius - 0.12, zone.radius, 48), 0.55, 0.04);
+  flat(new THREE.CircleGeometry(zone.radius, 48), 0.08, 0.03);
+  scene.add(group);
+  return group;
 }

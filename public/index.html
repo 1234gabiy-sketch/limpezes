@@ -23,7 +23,7 @@
       <button class="btn-pixel" id="btn-avatar">🧽 MUDAR AVATAR</button>
       <button class="btn-pixel" id="btn-config">⚙ CONFIGURAÇÕES</button>
     </div>
-    <p class="footer-tag">limpeza™ industrial desde sempre · v1.0</p>
+    <p class="footer-tag">limpeza™ industrial desde sempre · v2.0</p>
   </div>
 </div>
 
@@ -34,6 +34,17 @@
     <button class="btn-pixel" id="btn-solo">🤖 JOGAR SOLO (vs Bots)</button>
     <button class="btn-pixel" id="btn-mp">🌐 JOGAR MULTIPLAYER</button>
     <button class="btn-pixel btn-back" data-back="screen-main">◀ VOLTAR</button>
+  </div>
+</div>
+
+<div id="screen-solo" class="screen">
+  <div class="panel panel-wide panel-solo">
+    <h2>SOLO CONTRA BOTS</h2>
+    <div id="solo-options" class="scroll-area"></div>
+    <div class="button-row">
+      <button class="btn-pixel btn-back" data-back="screen-play">◀ VOLTAR</button>
+      <button class="btn-pixel btn-go" id="btn-solo-start">▶ COMEÇAR A LIMPAR</button>
+    </div>
   </div>
 </div>
 
@@ -125,15 +136,8 @@
     <div id="lobby-players" class="lobby-players"></div>
 
     <div id="voting-panel" class="voting-panel hidden">
-      <h3>VOTAÇÃO EM CURSO — <span id="vote-timer">30</span>s</h3>
-      <div class="vote-section">
-        <h4>Mapa</h4>
-        <div id="vote-maps" class="option-row"></div>
-      </div>
-      <div class="vote-section">
-        <h4>Modo de Jogo</h4>
-        <div id="vote-modes" class="option-row"></div>
-      </div>
+      <h3>VOTAÇÃO <span id="vote-title"></span> — <span id="vote-timer">30</span>s</h3>
+      <div id="vote-sections" class="scroll-area"></div>
     </div>
     <div id="lobby-waiting-msg" class="waiting-msg">À espera de mais jogadores para começar a votação (mínimo 2)...</div>
 
@@ -146,6 +150,7 @@
   <canvas id="game-canvas"></canvas>
 
   <div id="hud">
+    <div id="damage-flash"></div>
     <div id="scope" class="hidden"><div class="scope-ring"></div></div>
     <div id="crosshair">+</div>
     <div id="hitmarker"><span class="hit-x">✕</span><span id="hit-text"></span></div>
@@ -159,7 +164,7 @@
         <span id="weapon-name">.38 Limpa-Vidros</span>
         <span id="ammo-count">12/12</span>
       </div>
-      <div id="cash-counter" class="hidden">💰 <span id="cash-amount">50</span></div>
+      <div id="cash-counter" class="hidden"></div>
     </div>
 
     <div id="shop-prompt" class="hidden">Prime <b>E</b> para abrir a loja</div>
@@ -167,9 +172,11 @@
     <div id="minimap"><canvas id="minimap-canvas"></canvas></div>
 
     <div id="kill-feed"></div>
+    <div id="objective-bar"></div>
+    <div id="spectator-label" class="hidden"></div>
 
     <div id="boss-bar-wrap" class="hidden">
-      <div class="hud-label">CHEFE DA SUJIDADE</div>
+      <div class="hud-label" id="boss-label">CHEFE DA SUJIDADE</div>
       <div class="hud-bar boss"><div id="boss-fill" class="hud-bar-fill boss"></div></div>
     </div>
 
@@ -188,6 +195,8 @@
       </div>
       <div id="touch-buttons">
         <button id="touch-btn-jump" class="touch-btn">⤒</button>
+        <button id="touch-btn-down" class="touch-btn hidden">⤓</button>
+        <button id="touch-btn-blocks" class="touch-btn small hidden">🧱</button>
         <button id="touch-btn-reload" class="touch-btn">R</button>
         <button id="touch-btn-grenade" class="touch-btn">🧪</button>
         <button id="touch-btn-weapon-prev" class="touch-btn small">‹</button>
@@ -204,6 +213,7 @@
 <div id="pause-overlay" class="screen">
   <div class="panel">
     <h2>PAUSA</h2>
+    <p id="pause-note" class="pause-note"></p>
     <button class="btn-pixel" id="btn-resume">▶ CONTINUAR</button>
     <button class="btn-pixel" id="btn-quit-match">🚪 SAIR DA PARTIDA</button>
   </div>
@@ -211,10 +221,23 @@
 
 <div id="shop-overlay" class="screen">
   <div class="panel panel-shop">
-    <h2>🧴 LOJA DE LIMPEZA</h2>
-    <p class="shop-cash">💰 Tens <span id="shop-cash-amount">0</span></p>
+    <h2 id="shop-title">🧴 LOJA DE LIMPEZA</h2>
+    <p class="shop-cash" id="shop-money"></p>
     <div id="shop-items"></div>
     <button class="btn-pixel" id="btn-shop-close">✖ FECHAR (E)</button>
+  </div>
+</div>
+
+<div id="end-overlay" class="screen">
+  <div class="panel panel-wide">
+    <h2 id="end-title"></h2>
+    <p id="end-reason"></p>
+    <div id="end-table" class="scroll-area"></div>
+    <p id="end-note" class="pause-note"></p>
+    <div class="button-row">
+      <button class="btn-pixel btn-back" id="btn-end-menu">🏠 MENU</button>
+      <button class="btn-pixel btn-go" id="btn-end-again">🔁 JOGAR OUTRA VEZ</button>
+    </div>
   </div>
 </div>
 

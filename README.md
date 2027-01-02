@@ -6,20 +6,32 @@ FPS 3D Multiplayer em primeira pessoa, estética Pixel Art / Voxel, com produtos
 
 ```
 limpezes/
-├── server.js              # servidor Express + Socket.io (salas, votos, dano, modos)
+├── server.js              # Express + Socket.io: salas, votação em duas rondas, partida
 ├── package.json
 └── public/
-    ├── index.html          # todos os ecrãs (menu, avatar, config, lobby, HUD)
-    ├── style.css            # estética pixel
-    ├── vendor/three/        # Three.js e PointerLockControls servidos localmente (sem depender de CDN externo)
+    ├── index.html          # todos os ecrãs (menu, avatar, config, solo, lobby, HUD, loja, fim)
+    ├── style.css
+    ├── vendor/three/        # Three.js e PointerLockControls servidos localmente
     └── js/
-        ├── main.js          # liga tudo (navegação, rede, estado)
-        ├── engine.js         # motor 3D: câmara FPS, colisões, armas, granadas
-        ├── weapons.js        # definições, skins e modelos voxel das 9 armas
-        ├── hitbox.js         # hitboxes por parte do corpo (cabeça, tronco, braços, pernas)
-        ├── avatar.js         # avatar "Among Us" pixelado + customização
-        ├── maps.js           # geração dos 3 mapas (texturas NearestFilter)
-        ├── bots.js           # IA básica para o modo Solo
+        ├── rules.mjs         # regras de todos os modos (usadas pelo servidor E pelo Solo)
+        ├── mapdata.mjs       # geometria dos mapas, spawns, sumos, geradores, vendedores
+        ├── physics.mjs       # colisões (paredes, móveis, jogadores, bots, blocos)
+        ├── nav.mjs           # caminhos dos bots
+        ├── hudtext.mjs       # texto do objetivo no topo do ecrã
+        ├── main.js           # menus, rede, lobby e controlos táteis
+        ├── engine.js         # motor da partida (câmara FPS, armas, eventos)
+        ├── session.js        # quem decide as regras: o browser (Solo) ou o servidor (online)
+        ├── bots.js           # IA do modo Solo
+        ├── maps.js           # constrói o mapa em 3D (texturas NearestFilter)
+        ├── textures.js       # texturas pixeladas
+        ├── objectives.js     # sumos, geradores, vendedores, zona do balde, maré
+        ├── actors.js         # os outros jogadores e bots no mundo
+        ├── avatar.js         # boneco pixelado + customização
+        ├── viewmodel.js      # arma nas mãos e corpo em 1ª pessoa
+        ├── weapons.js        # armas, skins e modelos voxel
+        ├── hitbox.js         # hitboxes por parte do corpo
+        ├── effects.js        # balas, granadas, rolos, explosões
+        ├── minimap.js
         ├── ui.js             # DOM: menus, HUD, lobby, votação
         └── network.js        # wrapper do socket.io-client
 ```
@@ -88,16 +100,19 @@ git push -u origin main
 | Rato | Olhar |
 | Espaço | Saltar |
 | Shift | Correr |
-| Clique Esquerdo | Disparar / Atacar |
+| Clique Esquerdo | Disparar / Atacar / Colocar bloco |
 | R | Recarregar |
 | Clique Direito | Mira telescópica (Sniper Cotonete) |
 | 1–9 ou Scroll | Trocar de arma |
-| G | Equipar Granada Lixívia |
+| B ou 0 | Blocos de esponja (JuiceWars) |
+| G | Granada Lixívia |
+| E | Loja (quando estás ao pé do balcão) |
+| C | Descer (a assistir, depois de eliminado) |
 | H | Mostrar/esconder hitboxes |
 | Tab | Placar |
 | Esc | Pausa |
 
-No telemóvel: joystick para andar, arrastar o dedo para olhar, botões para disparar, saltar, recarregar, trocar de arma e fazer zoom. O botão **⏸** abre a pausa.
+No telemóvel: joystick para andar, arrastar o dedo para olhar, botões para disparar, saltar, recarregar, trocar de arma, blocos, loja e zoom. O botão **⏸** abre a pausa.
 
 ## Dano por parte do corpo
 
@@ -117,14 +132,34 @@ Toda a gente tem 100 de vida. Com a arma normal (.38 Limpa-Vidros) bastam **2 ti
 | 8 | Bazuca Rolo | $280 |
 | 9 | Vassoura Katana | $70 |
 
-No multijogador estão todas disponíveis.
+No online estão todas disponíveis (menos no JuiceWars, onde se compram com moedas, e na Corrida ao Armário).
+A loja do Solo existe em FFA, equipas e Um contra Todos com "Armas: Todas".
 
 ## Modos de jogo
 
-- **FFA** — Todos contra Todos
-- **TDM** — 2 Equipas (Azul vs Vermelho)
-- **FFA4** — 4 Equipas (Azul/Vermelho/Verde/Amarelo)
-- **Juggernaut** — Todos vs o Chefe da Sujidade (gigante, 500 de vida)
-- **Infeção** — Um Infetado com Martelo Esfregona converte quem elimina
+| Modo | Como se ganha | Sub-modos a votar |
+|---|---|---|
+| Todos contra Todos | 20 eliminações (15 no Solo) ou ser o último | respawn · armas · mutador |
+| 2 Equipas | 25 eliminações (20 no Solo) ou última equipa de pé | respawn · armas · mutador |
+| 4 Equipas | igual, uma equipa em cada canto | respawn · armas · mutador |
+| Um contra Todos | o sozinho contra o resto | juggernaut ou casual · respawn · armas · mutador |
+| JuiceWars 🧃 | entornar os sumos e limpar as equipas | 2 ou 4 equipas · geradores · mutador |
+| Infeção 🦠 | infetar toda a gente / sobreviver 3 minutos | mutador |
+| Corrida ao Armário 🔫 | uma eliminação por arma, acaba no martelo | mutador |
+| Rei do Balde 🪣 | 60 pontos sozinho no centro | cada um por si ou 2 equipas · mutador |
+
+- **Sem respawn:** uma vida, e uma maré de lixívia fecha o mapa. No Um contra Todos casual o sozinho tem **3 vidas**.
+- **Juggernaut:** 500 de vida. **Casual:** o sozinho é igual aos outros.
+- **Armas:** todas, só pistola, só sniper, só corpo a corpo ou só explosivos.
+- **Mutadores:** normal, gravidade da lua, turbo, cabeça de vidro, esponja (2× vida).
+- Cada jogador tem o seu spawn; nas equipas, cada equipa nasce no seu lado.
+
+### JuiceWars
+
+É o Bed Wars com sumo: cada equipa tem uma ilha, um sumo, um gerador de moedas e um vendedor. Enquanto o sumo estiver de pé, reapareces. Compra blocos, faz pontes, rebenta o sumo dos outros e limpa quem sobrar. Cair no ralo elimina.
+
+## Votação online
+
+Com 2 ou mais jogadores na sala começa a votação: primeiro **mapa e modo**, depois os **sub-modos** do modo que ganhou.
 
 Bom jogo, e lembra-te: a sujidade não se limpa sozinha. 🧴

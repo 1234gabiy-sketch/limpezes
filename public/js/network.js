@@ -8,9 +8,8 @@ export function connect() {
   const relay = [
     'room:joined', 'room:error', 'room:list',
     'lobby:update', 'player:left',
-    'vote:update', 'match:start', 'match:end',
-    'player:state', 'player:damaged', 'player:respawn',
-    'shot:fired', 'grenade:thrown', 'kill:feed', 'chat:message'
+    'vote:update', 'match:start', 'match:event', 'match:end',
+    'player:state', 'shot:fired', 'grenade:thrown', 'chat:message'
   ];
   relay.forEach(evt => {
     socket.on(evt, data => emit(evt, data));

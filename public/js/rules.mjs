@@ -78,7 +78,9 @@ export const RULES = {
   soloFfaLimit: 15,
   teamLimit: 25,
   soloTeamLimit: 20,
-  bossKills: { juggernaut: 15, casual: 10 },
+  bossKills: { juggernaut: 18, casual: 10 },
+  juggernautDamage: 0.75, // tem 500 de vida, por isso bate um bocado menos
+  juggernautSpeed: 0.88,
   casualTeamKills: 12,
   kothTarget: 60,
   infectionMs: 180000,
@@ -362,7 +364,10 @@ export class Match {
     let dmg = clamp(Number(damage) || 0, 0, 150);
     if (dmg <= 0) return ev;
     if (headshot && this.cfg.headshotKills) dmg = t.hp;
-    else if (t.armor) dmg *= 0.7;
+    else {
+      if (a.isBoss && this.cfg.subs.chefe === 'juggernaut') dmg *= RULES.juggernautDamage;
+      if (t.armor) dmg *= 0.7;
+    }
     dmg = Math.max(1, Math.round(dmg));
     t.hp = Math.max(0, t.hp - dmg);
     t.lastHitBy = a.id;
@@ -749,9 +754,11 @@ export class Match {
         ev.push({ type: 'feed', line: `${next.name} é o novo infetado 🦠` });
       }
     }
-    if (this.players.size === 1) {
-      const last = [...this.players.values()][0];
-      this.finish(this.sideOf(last), 'Toda a gente saiu — vitória por falta de comparência.', ev);
+    // Sobrou um lado só (o outro foi-se embora): não há contra quem jogar.
+    // A Infeção e o Um contra Todos têm condições próprias no checkWin.
+    const sides = new Set([...this.players.values()].map(o => this.sideOf(o)));
+    if (this.players.size === 1 || (sides.size === 1 && this.mode !== 'infeccao' && this.mode !== 'boss')) {
+      this.finish([...sides][0], 'Os adversários foram-se embora — vitória por falta de comparência.', ev);
     } else this.checkWin(ev);
     return ev;
   }

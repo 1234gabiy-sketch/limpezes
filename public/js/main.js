@@ -2,27 +2,94 @@
 import * as Net from './network.js';
 import * as UI from './ui.js';
 import { Game } from './engine.js';
-import { getMapLabel } from './maps.js';
+import { listMaps } from './maps.js';
 import { getWeapon, partDamage } from './weapons.js';
+import { MODES, resolveSubs } from './rules.mjs';
+
+const $ = id => document.getElementById(id);
+const isTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+if (isTouch) document.body.classList.add('is-touch');
 
 Net.connect();
 UI.initMenuBackground();
 
-// ---------------------------------------------------------------------------
-// Suporte Mobile: deteta ecrã tátil, força o layout a horizontal (landscape)
-// e liga o joystick/botões virtuais. Em PC isto não aparece e não faz nada.
-// ---------------------------------------------------------------------------
-const isTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
-if (isTouch) document.body.classList.add('is-touch');
+let avatarState = UI.loadAvatar();
+let settingsState = UI.loadSettings();
+const solo = UI.loadSolo();
 
+let myId = null;
+let currentRoomCode = null;
+let isSoloMatch = false;
+let matchStarted = false; // há uma partida a decorrer no ecrã
+let shopOpen = false;
+let lobby = null;
+let voteEndsAt = null;
+
+// ---------------------------------------------------------------------------
+// Motor do jogo (um só, reaproveitado em todas as partidas)
+// ---------------------------------------------------------------------------
+const canvas = $('game-canvas');
+let game = null;
+game = new Game(canvas, {
+  onPointerLock: locked => {
+    if (locked) {
+      hideClickToPlay();
+      $('pause-overlay').classList.remove('active');
+      if (!shopOpen) game.paused = false;
+    } else if (matchStarted && !shopOpen) {
+      // Abrir a loja também liberta o cursor, por isso não conta como pausa.
+      showPause();
+    }
+  },
+  onHealthChange: (health, max) => UI.setHealthBar(health, max),
+  onWeaponChange: state => {
+    UI.setWeaponHud(state);
+    $('touch-btn-zoom').classList.toggle('hidden', !state.zoomable);
+  },
+  onHit: hit => UI.showHitMarker(hit),
+  onZoomChange: zoomed => UI.setScope(zoomed),
+  onKillFeedLine: line => UI.pushKillFeed(line),
+  onWhiteout: active => UI.setWhiteout(active),
+  onBanner: (text, ms) => UI.showMatchBanner(text, ms),
+  onScoreboardToggle: () => UI.showScoreboard(true, game.scoreboard(), game.mode, game.myId),
+  onPauseRequest: () => requestPause(),
+  onMoney: (money, icon, blocks) => UI.setMoney(money, icon, blocks),
+  onNearShopChange: near => {
+    $('shop-prompt').classList.toggle('hidden', !near);
+    $('touch-btn-interact').classList.toggle('hidden', !near);
+  },
+  onShopOpenRequest: () => openShop(),
+  onShopChanged: () => { if (shopOpen) renderShop(); },
+  onObjective: chips => UI.setObjective(chips),
+  onSpectator: on => {
+    UI.setSpectator(on, isTouch);
+    $('touch-btn-down').classList.toggle('hidden', !on);
+  },
+  onDamageFlash: zone => UI.flashDamage(zone),
+  onBossBar: boss => UI.setBossBar(boss),
+  onMatchEnd: result => showEnd(result)
+});
+window.__game = game; // útil para depuração a partir da consola
+game.applySettings(settingsState);
+
+// Estes dois chamam o callback logo de início, por isso só depois do jogo criado.
+UI.initAvatarEditor(a => { avatarState = a; });
+UI.initSettingsScreen(s => { settingsState = s; game.applySettings(s); });
+UI.initSoloScreen(solo);
+
+// ---------------------------------------------------------------------------
+// Mobile: ecrã inteiro e horizontal
+// ---------------------------------------------------------------------------
 function updateForceLandscape() {
   if (!isTouch) return;
   const portrait = window.innerHeight > window.innerWidth;
   document.documentElement.classList.toggle('force-landscape', portrait);
+  // Ao virar o telemóvel ao alto, o jogo pára em vez de te deixar levar tiros.
+  if (portrait && matchStarted && !shopOpen) requestPause();
 }
-updateForceLandscape();
 window.addEventListener('resize', updateForceLandscape);
 window.addEventListener('orientationchange', updateForceLandscape);
+updateForceLandscape();
 
 async function tryGoFullscreenLandscape() {
   if (!isTouch) return;
@@ -33,179 +100,68 @@ async function tryGoFullscreenLandscape() {
     if (screen.orientation && screen.orientation.lock) {
       await screen.orientation.lock('landscape').catch(() => {});
     }
-  } catch (e) { /* best-effort: em muitos browsers mobile isto não é suportado fora de uma PWA */ }
+  } catch (e) { /* em muitos browsers mobile isto não é suportado fora de uma PWA */ }
 }
 
-let avatarState = UI.loadAvatar();
-let settingsState = UI.loadSettings();
-
-const canvas = document.getElementById('game-canvas');
-let game = null;
-let myId = null;
-let currentRoomCode = null;
-let isSoloMatch = false;
-let matchStarted = false;
-let scoreboardState = {};
-let voteEndInterval = null;
-
-function createGame() {
-  game = new Game(canvas, {
-    onPointerLock: locked => {
-      if (locked) {
-        document.getElementById('click-to-play').classList.add('hidden-flex');
-        document.getElementById('click-to-play').classList.remove('active');
-        document.getElementById('pause-overlay').classList.remove('active');
-      } else if (matchStarted && !shopOpen) {
-        // Nota: ao abrir a loja também se liberta o cursor (unlockPointer),
-        // o que disparava este callback com locked=false e mostrava o
-        // menu de pausa por cima da loja ao mesmo tempo - daí o "continua"
-        // a aparecer dentro da loja e o rato a desaparecer sem fechar nada.
-        document.getElementById('pause-overlay').classList.add('active');
-      }
-    },
-    onHealthChange: (health, isBoss) => UI.setHealthBar(health, isBoss),
-    onWeaponChange: state => {
-      UI.setWeaponHud(state);
-      document.getElementById('touch-btn-zoom').classList.toggle('hidden', !state.zoomable);
-    },
-    onHit: hit => UI.showHitMarker(hit),
-    onZoomChange: zoomed => UI.setScope(zoomed),
-    onKillFeedLine: line => UI.pushKillFeed(line),
-    onWhiteout: active => UI.setWhiteout(active),
-    onLocalDied: () => {
-      UI.showMatchBanner('FOSTE DESINFETADO 🧽 — a reaparecer...', 2500);
-      setTimeout(() => game.localRespawn(), 2600);
-    },
-    onLocalKill: () => { scoreboardState[myId] && (scoreboardState[myId].kills = (scoreboardState[myId].kills || 0) + 1); },
-    onScoreboardToggle: () => { UI.showScoreboard(true, Object.values(scoreboardState)); },
-    onPauseRequest: () => requestPause(),
-    onCashChange: cash => {
-      const el = document.getElementById('cash-counter');
-      if (el) {
-        // O dinheiro só existe no Solo (no multijogador não há loja).
-        el.classList.toggle('hidden', !isSoloMatch);
-        document.getElementById('cash-amount').textContent = cash;
-      }
-      const shopAmount = document.getElementById('shop-cash-amount');
-      if (shopAmount) shopAmount.textContent = cash;
-      if (shopOpen) renderShopItems();
-    },
-    onNearShopChange: isNear => {
-      document.getElementById('shop-prompt').classList.toggle('hidden', !isNear);
-      document.getElementById('touch-btn-interact').classList.toggle('hidden', !isNear);
-    },
-    onShopOpenRequest: () => openShop()
-  });
-  game.applySettings(settingsState);
-  window.__game = game; // útil para depuração a partir da consola
+// ---------------------------------------------------------------------------
+// Pausa e "clica para jogar"
+// ---------------------------------------------------------------------------
+function showPause() {
+  $('pause-overlay').classList.add('active');
+  $('pause-note').textContent = isSoloMatch ? 'O jogo está parado.' : 'Atenção: online a partida continua!';
+  game.paused = true;
+  game.mouseHeld = false;
 }
-createGame();
 
 // Esc no PC, botão ⏸ no telemóvel.
 function requestPause() {
   if (!matchStarted) return;
   if (shopOpen) { closeShop(); return; }
-  document.getElementById('pause-overlay').classList.add('active');
+  showPause();
   game.unlockPointer();
-  game.paused = true;
 }
 
-// Estes dois inicializam DOM que invoca o callback de imediato (estado inicial),
-// por isso só correm depois de `game` já ter sido criado acima.
-UI.initAvatarEditor(a => { avatarState = a; });
-UI.initSettingsScreen(s => { settingsState = s; if (game) game.applySettings(s); });
+function showClickToPlay() {
+  if (isTouch) return;
+  $('click-to-play').classList.remove('hidden-flex');
+  $('click-to-play').classList.add('active');
+  if (isSoloMatch) game.paused = true; // os bots esperam por ti
+}
 
-window.addEventListener('keyup', e => {
-  if (e.code === 'Tab') UI.showScoreboard(false);
-});
+function hideClickToPlay() {
+  $('click-to-play').classList.remove('active');
+  $('click-to-play').classList.add('hidden-flex');
+}
 
-// ---------------------------------------------------------------------------
-// Navegação genérica
-// ---------------------------------------------------------------------------
-document.querySelectorAll('[data-back]').forEach(btn => {
-  btn.addEventListener('click', () => UI.showScreen(btn.dataset.back));
-});
-
-document.getElementById('btn-jogar').onclick = () => UI.showScreen('screen-play');
-document.getElementById('btn-avatar').onclick = () => UI.showScreen('screen-avatar');
-document.getElementById('btn-config').onclick = () => UI.showScreen('screen-config');
-
-document.getElementById('btn-solo').onclick = () => startSoloMatch();
-document.getElementById('btn-mp').onclick = () => UI.showScreen('screen-mp');
-
-document.getElementById('btn-create-room').onclick = () => {
-  Net.send('room:create', { isPublic: true, name: avatarState.name, avatar: avatarState });
-};
-document.getElementById('btn-find-room').onclick = () => {
-  UI.showScreen('screen-find');
-  Net.send('room:list');
-};
-document.getElementById('btn-refresh-rooms').onclick = () => Net.send('room:list');
-document.getElementById('btn-join-code').onclick = () => {
-  const code = document.getElementById('input-room-code').value.trim().toUpperCase();
-  if (code.length !== 5) {
-    document.getElementById('mp-error').textContent = 'O código tem de ter 5 caracteres, génio.';
-    return;
-  }
-  Net.send('room:join', { code, name: avatarState.name, avatar: avatarState });
-};
-
-document.getElementById('btn-leave-lobby').onclick = () => {
-  Net.send('room:leave');
-  currentRoomCode = null;
-  UI.showScreen('screen-main');
-};
-
-document.getElementById('btn-resume').onclick = () => {
-  document.getElementById('pause-overlay').classList.remove('active');
-  if (shopOpen) { closeShop(); return; } // rede de segurança, caso a loja ainda esteja aberta por baixo
+$('btn-resume').onclick = () => {
+  $('pause-overlay').classList.remove('active');
+  if (!matchStarted) return;
   game.paused = false;
   game.lockPointer();
 };
-document.getElementById('btn-quit-match').onclick = () => {
-  quitToMenu();
-};
-
-document.getElementById('click-to-play').onclick = () => {
-  if (game.alive === false) return;
+$('btn-quit-match').onclick = () => quitToMenu();
+$('click-to-play').onclick = () => {
+  hideClickToPlay();
+  game.paused = false;
   game.lockPointer();
 };
-
-document.getElementById('btn-copy-code').onclick = () => {
-  navigator.clipboard && navigator.clipboard.writeText(currentRoomCode || '').catch(() => {});
-};
-
-// Votação
-document.getElementById('vote-maps').addEventListener('click', e => {
-  if (e.target.dataset.value) { Net.send('vote:cast', { category: 'map', value: e.target.dataset.value }); UI.markVoteSelection('map', e.target.dataset.value); }
-});
-document.getElementById('vote-modes').addEventListener('click', e => {
-  if (e.target.dataset.value) { Net.send('vote:cast', { category: 'mode', value: e.target.dataset.value }); UI.markVoteSelection('mode', e.target.dataset.value); }
+// Se o cursor se soltar sem abrir nenhum menu, um clique volta a prendê-lo.
+canvas.addEventListener('click', () => {
+  if (!isTouch && matchStarted && !shopOpen && !game.paused && !document.pointerLockElement) game.lockPointer();
 });
 
-// ---------------------------------------------------------------------------
-// Solo
-// ---------------------------------------------------------------------------
-function enterMatchUI() {
-  if (isTouch) {
-    document.getElementById('touch-controls').classList.remove('hidden');
-    tryGoFullscreenLandscape();
-  }
-}
-function exitMatchUI() {
-  document.getElementById('touch-controls').classList.add('hidden');
-  document.getElementById('cash-counter').classList.add('hidden');
-  document.getElementById('shop-prompt').classList.add('hidden');
-  UI.setScope(false);
-  closeShop();
-}
+window.addEventListener('keyup', e => { if (e.code === 'Tab') UI.showScoreboard(false); });
+window.addEventListener('blur', () => { game.keys = {}; game.mouseHeld = false; });
+// E ou Esc fecham a loja (antes de o motor ver a tecla, senão voltava a abri-la).
+window.addEventListener('keydown', e => {
+  if (!shopOpen || (e.code !== 'KeyE' && e.code !== 'Escape')) return;
+  e.stopPropagation();
+  if (!e.repeat) closeShop();
+}, true);
 
 // ---------------------------------------------------------------------------
-// Loja (Solo): zona segura junto ao balcão onde se compram armas novas e
-// munição com o dinheiro ganho a matar bots.
+// Loja: balcão do Solo ou vendedor do JuiceWars
 // ---------------------------------------------------------------------------
-let shopOpen = false;
-
 // Resumo de quantos acertos são precisos para eliminar (100 de vida).
 function weaponStats(key) {
   const def = getWeapon(key);
@@ -217,221 +173,256 @@ function weaponStats(key) {
   return `Tiros: cabeça ${Math.ceil(100 / partDamage(def, 'head'))} · corpo ${body}`;
 }
 
-function shopButton(label, className, disabled, onClick) {
-  const btn = document.createElement('button');
-  btn.textContent = label;
-  btn.className = className;
-  btn.disabled = disabled;
-  btn.onclick = onClick;
-  return btn;
+function textDiv(className, text) {
+  const el = document.createElement('div');
+  el.className = className;
+  el.textContent = text;
+  return el;
 }
 
-function renderShopItems() {
-  if (!game) return;
-  const container = document.getElementById('shop-items');
+function renderShop() {
+  const shop = game.getShop();
+  if (!shop) { closeShop(); return; }
+  $('shop-title').textContent = shop.title;
+  $('shop-money').textContent = `${shop.coin} Tens ${shop.money}`;
+  const container = $('shop-items');
   const scroll = container.scrollTop;
   container.innerHTML = '';
-  game.getShopOfferings().forEach(item => {
-    const row = document.createElement('div');
-    row.className = 'shop-item';
-    const info = document.createElement('div');
-    info.innerHTML = `<div class="shop-item-name">${item.name}</div>` +
-      `<div class="shop-item-price">${item.price ? '$' + item.price : 'Grátis'}${item.owned ? ' · já tens' : ''}</div>` +
-      `<div class="shop-item-stats">${weaponStats(item.key)}</div>`;
-    row.appendChild(info);
-
-    const actions = document.createElement('div');
-    actions.className = 'shop-item-actions';
-    if (item.owned) {
-      actions.appendChild(shopButton('EQUIPAR', 'owned', false, () => game.setWeapon(item.key)));
-      const def = getWeapon(item.key);
-      if (def.reserve !== Infinity) {
-        const w = game.weapons[item.key];
-        const full = w.ammo >= def.ammo && w.reserve >= def.reserve;
-        actions.appendChild(shopButton(full ? 'MUNIÇÃO CHEIA' : `MUNIÇÃO $${game.ammoRefillPrice}`, '',
-          full || game.cash < game.ammoRefillPrice,
-          () => { game.buyAmmo(item.key); renderShopItems(); }));
-      }
-    } else {
-      actions.appendChild(shopButton('COMPRAR', '', !item.canAfford,
-        () => { game.buyWeapon(item.key); renderShopItems(); }));
+  for (const item of shop.items) {
+    const row = textDiv('shop-item', '');
+    const info = textDiv('', '');
+    info.append(
+      textDiv('shop-item-name', item.name),
+      textDiv('shop-item-price', item.price + (item.owned ? ' · já tens' : '')),
+      textDiv('shop-item-stats', item.desc || (item.weapon ? weaponStats(item.weapon) : ''))
+    );
+    const actions = textDiv('shop-item-actions', '');
+    for (const action of item.buttons) {
+      const btn = document.createElement('button');
+      btn.textContent = action.label;
+      btn.className = action.cls || '';
+      btn.disabled = !!action.disabled;
+      btn.onclick = () => { action.run(); if (shopOpen) renderShop(); };
+      actions.appendChild(btn);
     }
-    row.appendChild(actions);
+    row.append(info, actions);
     container.appendChild(row);
-  });
+  }
   container.scrollTop = scroll;
 }
 
 function openShop() {
-  if (!game || shopOpen) return;
+  if (shopOpen || !matchStarted || !game.getShop()) return;
   shopOpen = true;
-  document.getElementById('shop-overlay').classList.add('active');
-  document.getElementById('shop-cash-amount').textContent = game.cash;
-  renderShopItems();
-  game.unlockPointer();
   game.paused = true;
+  game.mouseHeld = false;
+  $('shop-overlay').classList.add('active');
+  renderShop();
+  game.unlockPointer();
 }
 
 function closeShop() {
-  if (!shopOpen) { document.getElementById('shop-overlay').classList.remove('active'); return; }
+  $('shop-overlay').classList.remove('active');
+  if (!shopOpen) return;
   shopOpen = false;
-  document.getElementById('shop-overlay').classList.remove('active');
-  if (game) { game.paused = false; if (matchStarted && game.alive) game.lockPointer(); }
+  game.paused = false;
+  if (matchStarted && game.me && game.me.alive) game.lockPointer();
 }
 
-document.getElementById('btn-shop-close').onclick = () => closeShop();
-document.getElementById('touch-btn-interact').onclick = () => { if (game) openShop(); };
+$('btn-shop-close').onclick = () => closeShop();
+$('touch-btn-interact').onclick = () => openShop();
+
+// ---------------------------------------------------------------------------
+// Entrar e sair de partidas
+// ---------------------------------------------------------------------------
+function enterMatchUI() {
+  if (isTouch) {
+    $('touch-controls').classList.remove('hidden');
+    tryGoFullscreenLandscape();
+  }
+  $('touch-btn-blocks').classList.toggle('hidden', game.mode !== 'juicewars');
+}
+
+// Fecha tudo o que só existe durante uma partida (chamar com matchStarted=false).
+function closeMatchOverlays() {
+  closeShop();
+  hideClickToPlay();
+  $('pause-overlay').classList.remove('active');
+  $('touch-controls').classList.add('hidden');
+  $('shop-prompt').classList.add('hidden');
+  $('touch-btn-interact').classList.add('hidden');
+}
+
+function soloMap() {
+  if (MODES[solo.mode].map) return MODES[solo.mode].map;
+  if (solo.map !== 'random') return solo.map;
+  const maps = listMaps();
+  return maps[Math.floor(Math.random() * maps.length)].key;
+}
 
 function startSoloMatch() {
   isSoloMatch = true;
   matchStarted = true;
   UI.showScreen('screen-game');
-  document.getElementById('boss-bar-wrap').classList.add('hidden');
-  const maps = ['casa_banho', 'supermercado', 'cozinha'];
-  const mapKey = maps[Math.floor(Math.random() * maps.length)];
-  game.startMatch({ mapKey, mode: 'ffa', isSolo: true, myId: 'local', myAvatarOptions: avatarState, botCount: 5 });
-  UI.showMatchBanner(`SOLO · ${getMapLabel(mapKey)} · Elimina os bots!`, 3000);
-  document.getElementById('click-to-play').classList.remove('hidden-flex');
-  document.getElementById('click-to-play').classList.add('active');
+  UI.resetHud();
+  game.startMatch({
+    mapKey: soloMap(), mode: solo.mode, subs: resolveSubs(solo.mode, solo.subs[solo.mode]),
+    isSolo: true, myId: 'local', myAvatarOptions: avatarState, botCount: solo.bots, bossChoice: solo.boss
+  });
+  showClickToPlay();
   enterMatchUI();
 }
 
-function quitToMenu() {
+function showEnd({ reason, won, scoreboard }) {
   matchStarted = false;
-  if (game) { game.stopMatch(); game.dispose(); } // o jogo antigo deixa de ouvir teclado e rato
-  document.getElementById('pause-overlay').classList.remove('active');
-  if (!isSoloMatch) Net.send('room:leave');
-  isSoloMatch = false;
-  currentRoomCode = null;
-  UI.showScreen('screen-main');
-  exitMatchUI();
-  createGame();
+  closeMatchOverlays();
+  game.unlockPointer();
+  UI.showScoreboard(false);
+  UI.hideMatchBanner();
+  UI.setScope(false);
+  UI.showEndPanel({ won, reason, rows: scoreboard, mode: game.mode, myId: game.myId, online: !isSoloMatch });
 }
 
+function quitToMenu() {
+  const online = !isSoloMatch && currentRoomCode;
+  matchStarted = false;
+  closeMatchOverlays();
+  game.stopMatch();
+  game.unlockPointer();
+  UI.resetHud();
+  if (online) Net.send('room:leave');
+  isSoloMatch = false;
+  currentRoomCode = null;
+  lobby = null;
+  voteEndsAt = null;
+  UI.showScreen('screen-main');
+}
+
+$('btn-end-again').onclick = () => startSoloMatch();
+$('btn-end-menu').onclick = () => quitToMenu();
+
 // ---------------------------------------------------------------------------
-// Eventos de rede
+// Menus
 // ---------------------------------------------------------------------------
+document.querySelectorAll('[data-back]').forEach(btn => {
+  btn.addEventListener('click', () => UI.showScreen(btn.dataset.back));
+});
+
+$('btn-jogar').onclick = () => UI.showScreen('screen-play');
+$('btn-avatar').onclick = () => UI.showScreen('screen-avatar');
+$('btn-config').onclick = () => UI.showScreen('screen-config');
+$('btn-solo').onclick = () => UI.showScreen('screen-solo');
+$('btn-solo-start').onclick = () => startSoloMatch();
+$('btn-mp').onclick = () => UI.showScreen('screen-mp');
+
+function joinRoom(code) {
+  tryGoFullscreenLandscape();
+  Net.send('room:join', { code, name: avatarState.name, avatar: avatarState });
+}
+
+$('btn-create-room').onclick = () => {
+  tryGoFullscreenLandscape();
+  Net.send('room:create', { isPublic: true, name: avatarState.name, avatar: avatarState });
+};
+$('btn-find-room').onclick = () => {
+  UI.showScreen('screen-find');
+  Net.send('room:list');
+};
+$('btn-refresh-rooms').onclick = () => Net.send('room:list');
+$('btn-join-code').onclick = () => {
+  const code = $('input-room-code').value.trim().toUpperCase();
+  if (code.length !== 5) {
+    $('mp-error').textContent = 'O código tem de ter 5 caracteres, génio.';
+    return;
+  }
+  joinRoom(code);
+};
+$('btn-leave-lobby').onclick = () => {
+  Net.send('room:leave');
+  currentRoomCode = null;
+  lobby = null;
+  voteEndsAt = null;
+  UI.showScreen('screen-main');
+};
+$('btn-copy-code').onclick = () => {
+  if (navigator.clipboard) navigator.clipboard.writeText(currentRoomCode || '').catch(() => {});
+};
+
+// ---------------------------------------------------------------------------
+// Sala e partida online
+// ---------------------------------------------------------------------------
+const castVote = (category, value) => Net.send('vote:cast', { category, value });
+setInterval(() => { if (voteEndsAt) UI.setVoteTimer(voteEndsAt); }, 250);
+
 Net.on('connected', id => { myId = id; });
 
 Net.on('room:joined', data => {
   myId = data.you;
   currentRoomCode = data.code;
-  document.getElementById('mp-error').textContent = '';
+  isSoloMatch = false;
+  $('mp-error').textContent = '';
   UI.showScreen('screen-lobby');
 });
 
 Net.on('room:error', data => {
-  document.getElementById('mp-error').textContent = data.message;
+  $('mp-error').textContent = data.message;
+  UI.showScreen('screen-mp');
 });
 
-Net.on('room:list', rooms => {
-  UI.renderRoomList(rooms, code => Net.send('room:join', { code, name: avatarState.name, avatar: avatarState }));
-});
+Net.on('room:list', rooms => UI.renderRoomList(rooms, joinRoom));
 
 Net.on('lobby:update', data => {
-  if (document.getElementById('screen-lobby').classList.contains('active') || data.state !== 'playing') {
-    UI.renderLobby(data, myId);
-  }
-  if (data.state === 'voting' && data.voteEndsAt) {
-    clearInterval(voteEndInterval);
-    voteEndInterval = UI.startVoteCountdown(data.voteEndsAt, () => {});
-  }
+  if (data.code !== currentRoomCode) return;
+  lobby = data;
+  voteEndsAt = data.voteEndsIn != null ? Date.now() + data.voteEndsIn : null;
+  UI.renderLobby(data, myId, castVote);
+  UI.setVoteTimer(voteEndsAt);
   // A partida acabou e o servidor repôs a sala: sai do ecrã de jogo.
-  if ((data.state === 'lobby' || data.state === 'voting') && !isSoloMatch &&
-      document.getElementById('screen-game').classList.contains('active')) {
-    backToLobby();
+  if ((data.state === 'lobby' || data.state === 'voting') && $('screen-game').classList.contains('active') && !isSoloMatch) {
+    matchStarted = false;
+    closeMatchOverlays();
+    game.stopMatch();
+    game.unlockPointer();
+    UI.resetHud();
+    UI.showScreen('screen-lobby');
   }
 });
 
-function backToLobby() {
-  matchStarted = false;
-  game.stopMatch();
-  UI.showScoreboard(false);
-  UI.hideMatchBanner();
-  exitMatchUI();
-  document.querySelectorAll('#voting-panel .opt-btn.selected').forEach(b => b.classList.remove('selected'));
-  UI.showScreen('screen-lobby');
-}
+Net.on('vote:update', data => {
+  if (!lobby) return;
+  lobby.votes = data.votes;
+  if (lobby.state === 'voting' || lobby.state === 'subvoting') UI.renderVoting(lobby, myId, castVote);
+});
 
 Net.on('match:start', data => {
+  if (!currentRoomCode) return;
   isSoloMatch = false;
   matchStarted = true;
-  clearInterval(voteEndInterval);
+  voteEndsAt = null;
   UI.showScreen('screen-game');
-  UI.setBossBar(data.mode === 'juggernaut', 500);
+  UI.resetHud();
   game.startMatch({
-    mapKey: data.map, mode: data.mode, isSolo: false, myId,
-    myAvatarOptions: avatarState, roomPlayers: data.players
+    mapKey: data.map, mode: data.mode, subs: data.subs, isSolo: false, myId,
+    myAvatarOptions: avatarState, roomPlayers: data.players, state: data.state
   });
-
-  scoreboardState = {};
-  data.players.forEach(p => { scoreboardState[p.id] = { name: p.name, kills: 0, deaths: 0, team: p.team }; });
-
-  const modeLabels = {
-    ffa: 'Todos contra Todos', tdm: 'Equipas: Azul vs Vermelho', ffa4: '4 Equipas',
-    juggernaut: 'TODOS vs O CHEFE DA SUJIDADE', infeccao: 'INFEÇÃO — foge do Martelo!'
-  };
-  UI.showMatchBanner(`${modeLabels[data.mode] || data.mode} · ${getMapLabel(data.map)}`, 3500);
-
-  document.getElementById('click-to-play').classList.remove('hidden-flex');
-  document.getElementById('click-to-play').classList.add('active');
+  showClickToPlay();
   enterMatchUI();
 });
 
-Net.on('player:left', data => { if (game) game.removeRemotePlayer(data.id); delete scoreboardState[data.id]; });
+const onlineOnly = handler => data => { if (!isSoloMatch) handler(data); };
+Net.on('match:event', onlineOnly(ev => game.onMatchEvent(ev)));
+Net.on('match:end', onlineOnly(data => { if (matchStarted) game.finish(data); }));
+Net.on('player:left', onlineOnly(data => game.removePlayer(data.id)));
+Net.on('player:state', onlineOnly(data => game.updateRemoteState(data.id, data)));
+Net.on('shot:fired', onlineOnly(data => { if (data.id !== myId) game.remoteShotEffect(data.id, data.weapon, data.dir); }));
+Net.on('grenade:thrown', onlineOnly(data => { if (data.id !== myId) game.spawnRemoteProjectile(data); }));
 
-Net.on('player:state', data => { if (game) game.updateRemoteState(data.id, data); });
-
-Net.on('shot:fired', data => { if (game && data.id !== myId) game.remoteShotEffect(data.id, data.weapon); });
-
-Net.on('grenade:thrown', data => { if (game) game.spawnRemoteGrenade(data); });
-
-Net.on('player:damaged', data => {
-  if (!game) return;
-  if (data.id === myId) {
-    game.health = data.health;
-    UI.setHealthBar(data.health, game.isBoss);
-    if (data.health <= 0 && game.alive) {
-      game.alive = false;
-    }
-  } else {
-    game.setRemoteDamaged(data.id, data.health);
-    if (scoreboardState[data.id]) {} // health não entra no placar
-  }
-  if (game.isBoss && data.id === myId) UI.setBossBar(true, data.health);
-});
-
-Net.on('player:respawn', info => {
-  if (!game) return;
-  if (info.id === myId) {
-    game.localRespawn();
-  } else {
-    game.respawnRemote(info);
-  }
-});
-
-Net.on('kill:feed', data => {
-  UI.pushKillFeed(data.line);
-  if (data.attackerId === myId) UI.showHitMarker({ kill: true, head: data.headshot });
-  if (scoreboardState[data.attackerId]) scoreboardState[data.attackerId].kills++;
-  if (scoreboardState[data.targetId]) scoreboardState[data.targetId].deaths++;
-  if (data.targetId === myId) {
-    UI.showMatchBanner('FOSTE DESINFETADO 🧽 — a reaparecer...', 2400);
-  }
-});
-
-Net.on('match:end', data => {
-  matchStarted = false;
-  game.unlockPointer();
-  document.getElementById('pause-overlay').classList.remove('active');
-  document.getElementById('click-to-play').classList.remove('active');
-  document.getElementById('click-to-play').classList.add('hidden-flex');
-  UI.showMatchBanner(data.reason, 0);
-  UI.showScoreboard(true, data.scoreboard);
-  exitMatchUI();
-  setTimeout(() => {
-    UI.hideMatchBanner();
-  }, 6000);
+Net.on('disconnected', () => {
+  if (!currentRoomCode) return;
+  currentRoomCode = null;
+  quitToMenu();
+  UI.showScreen('screen-mp');
+  $('mp-error').textContent = 'Perdeu-se a ligação ao servidor. Volta a entrar.';
 });
 
 UI.showScreen('screen-main');
@@ -441,14 +432,24 @@ UI.showScreen('screen-main');
 // Tudo fica escondido e sem listeners ativos em PC (isTouch===false).
 // ---------------------------------------------------------------------------
 if (isTouch) {
-  const joystickZone = document.getElementById('touch-joystick-zone');
-  const joystickBase = document.getElementById('touch-joystick-base');
-  const joystickKnob = document.getElementById('touch-joystick-knob');
-  const lookZone = document.getElementById('touch-look-zone');
+  const joystickZone = $('touch-joystick-zone');
+  const joystickBase = $('touch-joystick-base');
+  const joystickKnob = $('touch-joystick-knob');
+  const lookZone = $('touch-look-zone');
   const JOY_RADIUS = 46;
 
   let joyTouchId = null;
   let joyCenter = { x: 0, y: 0 };
+
+  function updateJoystick(clientX, clientY) {
+    let dx = clientX - joyCenter.x;
+    let dy = clientY - joyCenter.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > JOY_RADIUS) { dx = (dx / dist) * JOY_RADIUS; dy = (dy / dist) * JOY_RADIUS; }
+    joystickKnob.style.left = (33 + dx) + 'px';
+    joystickKnob.style.top = (33 + dy) + 'px';
+    game.setTouchMove(dx / JOY_RADIUS, -dy / JOY_RADIUS);
+  }
 
   joystickZone.addEventListener('touchstart', e => {
     e.preventDefault();
@@ -465,28 +466,18 @@ if (isTouch) {
     }
   }, { passive: false });
 
-  function endJoystick(e) {
+  const endJoystick = e => {
     for (const t of e.changedTouches) {
       if (t.identifier === joyTouchId) {
         joyTouchId = null;
         joystickKnob.style.left = '33px';
         joystickKnob.style.top = '33px';
-        if (game) game.setTouchMove(0, 0);
+        game.setTouchMove(0, 0);
       }
     }
-  }
+  };
   joystickZone.addEventListener('touchend', endJoystick);
   joystickZone.addEventListener('touchcancel', endJoystick);
-
-  function updateJoystick(clientX, clientY) {
-    let dx = clientX - joyCenter.x;
-    let dy = clientY - joyCenter.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > JOY_RADIUS) { dx = (dx / dist) * JOY_RADIUS; dy = (dy / dist) * JOY_RADIUS; }
-    joystickKnob.style.left = (33 + dx) + 'px';
-    joystickKnob.style.top = (33 + dy) + 'px';
-    if (game) game.setTouchMove(dx / JOY_RADIUS, -dy / JOY_RADIUS);
-  }
 
   // Zona de "olhar": arrastar o dedo roda a câmara (substitui o rato).
   let lookTouchId = null;
@@ -506,20 +497,20 @@ if (isTouch) {
         const dx = t.clientX - lastLook.x;
         const dy = t.clientY - lastLook.y;
         lastLook = { x: t.clientX, y: t.clientY };
-        if (game) game.addLookDelta(dx, dy);
+        game.addLookDelta(dx, dy);
       }
     }
   }, { passive: false });
 
-  function endLook(e) {
+  const endLook = e => {
     for (const t of e.changedTouches) if (t.identifier === lookTouchId) lookTouchId = null;
-  }
+  };
   lookZone.addEventListener('touchend', endLook);
   lookZone.addEventListener('touchcancel', endLook);
 
   // Botões de ação
   function bindHoldButton(id, onDown, onUp) {
-    const el = document.getElementById(id);
+    const el = $(id);
     el.addEventListener('touchstart', e => { e.preventDefault(); onDown(); }, { passive: false });
     if (onUp) {
       el.addEventListener('touchend', e => { e.preventDefault(); onUp(); }, { passive: false });
@@ -529,21 +520,21 @@ if (isTouch) {
 
   let fireInterval = null;
   bindHoldButton('touch-btn-fire', () => {
-    if (!game) return;
     game.fire();
     clearInterval(fireInterval);
     fireInterval = setInterval(() => game.fire(), 60);
   }, () => clearInterval(fireInterval));
 
-  bindHoldButton('touch-btn-jump', () => { if (game) game.keys['Space'] = true; }, () => { if (game) game.keys['Space'] = false; });
-  bindHoldButton('touch-btn-reload', () => { if (game) game.reload(); });
+  bindHoldButton('touch-btn-jump', () => { game.keys.Space = true; }, () => { game.keys.Space = false; });
+  bindHoldButton('touch-btn-down', () => { game.keys.KeyC = true; }, () => { game.keys.KeyC = false; });
+  bindHoldButton('touch-btn-reload', () => game.reload());
   bindHoldButton('touch-btn-grenade', () => {
-    if (!game) return;
     game.setWeapon('granada_lixivia');
     setTimeout(() => game.fire(), 30);
   });
-  bindHoldButton('touch-btn-weapon-prev', () => { if (game) game.cycleWeapon(-1); });
-  bindHoldButton('touch-btn-weapon-next', () => { if (game) game.cycleWeapon(1); });
-  bindHoldButton('touch-btn-zoom', () => { if (game) game.toggleZoom(); });
+  bindHoldButton('touch-btn-blocks', () => game.setWeapon('blocos'));
+  bindHoldButton('touch-btn-weapon-prev', () => game.cycleWeapon(-1));
+  bindHoldButton('touch-btn-weapon-next', () => game.cycleWeapon(1));
+  bindHoldButton('touch-btn-zoom', () => game.toggleZoom());
   bindHoldButton('touch-btn-pause', () => requestPause());
 }
